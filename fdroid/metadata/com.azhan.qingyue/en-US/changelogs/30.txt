@@ -1,0 +1,9 @@
+A new app icon: a soft, tactile open book.
+
+* Replaced the flat, high-contrast book glyph with a soft-neumorphic one: a single
+  warm neutral material, one light source at the upper left, form defined by light
+  rather than outlines.
+* The pages dip toward the spine, so the open-book silhouette still reads at 48 px.
+  The only colour is a small clay-toned bookmark.
+* Shipped as bitmaps at five densities with real Gaussian falloff (vectors cannot
+  blur, and stacked shadows showed visible bands).
