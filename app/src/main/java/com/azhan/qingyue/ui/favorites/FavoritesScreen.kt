@@ -44,8 +44,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.azhan.qingyue.AppContainer
+import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
 import com.azhan.qingyue.ui.bookshelf.BookRow
+import com.azhan.qingyue.ui.neu.NeuDialog
 import com.azhan.qingyue.ui.neu.NeuSnackbarHost
 import com.azhan.qingyue.ui.neu.NeuSurface
 import com.azhan.qingyue.ui.theme.LocalReaderPalette
@@ -79,6 +81,13 @@ fun FavoritesScreen(
 
     // 展开查看全文的摘录。摘录本身是完整片段，点一下就地展开即可
     var expandedIds by remember { mutableStateOf(setOf<Long>()) }
+
+    // 取消收藏 / 删除摘录都先确认 —— 收藏是「特意留着」的东西，误触丢掉很难受
+    var pendingUnfavorite by remember { mutableStateOf<BookEntity?>(null) }
+    var pendingClipDelete by remember { mutableStateOf<ClipEntity?>(null) }
+    val onToggleFavorite: (BookEntity) -> Unit = { book ->
+        if (book.isFavorite) pendingUnfavorite = book else viewModel.toggleFavorite(book)
+    }
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -124,7 +133,7 @@ fun FavoritesScreen(
                                 ClipCard(
                                     clip = clip,
                                     expanded = expandedIds.contains(clip.id),
-                                    onDelete = { viewModel.removeClip(clip) },
+                                    onDelete = { pendingClipDelete = clip },
                                     onToggleExpanded = {
                                         expandedIds = if (expandedIds.contains(clip.id)) {
                                             expandedIds - clip.id
@@ -150,7 +159,7 @@ fun FavoritesScreen(
                                 BookRow(
                                     book = book,
                                     onClick = { onOpenBook(book.id) },
-                                    onToggleFavorite = { viewModel.toggleFavorite(book) },
+                                    onToggleFavorite = { onToggleFavorite(book) },
                                 )
                             }
                         }
@@ -158,6 +167,36 @@ fun FavoritesScreen(
                 }
             }
         }
+    }
+
+    // 取消收藏的确认，与书架页同一套话术
+    pendingUnfavorite?.let { book ->
+        NeuDialog(
+            title = "取消收藏？",
+            message = "「${book.title}」会从收藏里移除。可以随时在书架上重新点星标收藏。",
+            confirmLabel = "取消收藏",
+            onConfirm = {
+                pendingUnfavorite = null
+                viewModel.toggleFavorite(book)
+            },
+            onDismiss = { pendingUnfavorite = null },
+        )
+    }
+
+    // 删除摘录的确认。摘录是一次性的快照，删了就真没了
+    pendingClipDelete?.let { clip ->
+        NeuDialog(
+            title = "删除这条摘录？",
+            message = "「${clip.text.take(24)}${if (clip.text.length > 24) "…" else ""}」\n" +
+                "删除后无法恢复。",
+            confirmLabel = "删除",
+            destructive = true,
+            onConfirm = {
+                pendingClipDelete = null
+                viewModel.removeClip(clip)
+            },
+            onDismiss = { pendingClipDelete = null },
+        )
     }
 }
 

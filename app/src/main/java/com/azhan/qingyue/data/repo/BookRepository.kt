@@ -16,6 +16,8 @@ import com.azhan.qingyue.data.parser.MarkdownParser
 import com.azhan.qingyue.data.parser.MobiParser
 import com.azhan.qingyue.data.parser.TextDecoding
 import com.azhan.qingyue.data.parser.TxtParser
+import com.azhan.qingyue.security.CryptoSession
+import com.azhan.qingyue.security.ShelfCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -73,7 +75,17 @@ class BookRepository(
                 }
             }
 
-            val bytes = readBytes(Uri.parse(book.documentUri), book.fileName)
+            val cipherBytes = readBytes(Uri.parse(book.documentUri), book.fileName)
+            // 加密书按需解密：密文只在分组解锁（内存会话里有密钥）时才能打开。
+            // 解出的明文只存在于内存解析链路里，磁盘上的密文原样保留。
+            val bytes = if (book.encrypted) {
+                val key = CryptoSession.key(book.shelfId)
+                    ?: error("这个分组已锁定，解锁后才能阅读")
+                ShelfCrypto.openFile(cipherBytes, key)
+                    ?: error("加密文件无法解密（密钥不匹配或文件已损坏）")
+            } else {
+                cipherBytes
+            }
             val content = when (book.format.lowercase()) {
                 "epub" -> EpubParser.parse(bytes, book.title)
                 "mobi" -> MobiParser.parse(bytes, book.title)

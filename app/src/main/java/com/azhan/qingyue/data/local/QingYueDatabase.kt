@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ShelfEntity::class, BookEntity::class, ClipEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class QingYueDatabase : RoomDatabase() {
@@ -56,13 +56,31 @@ abstract class QingYueDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v3 → v4：分组加密。
+         *
+         * shelves 加 `encrypted` / `salt` / `wrappedKey` / `iterations`（锁信息），
+         * books 加 `encrypted`（单本文件是否已是密文）。
+         * NOT NULL 列必须带 DEFAULT，且与实体上的 `@ColumnInfo(defaultValue)` 一致，
+         * 否则 Room 校验迁移时抛 IllegalStateException。
+         */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shelves ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE shelves ADD COLUMN salt TEXT")
+                db.execSQL("ALTER TABLE shelves ADD COLUMN wrappedKey TEXT")
+                db.execSQL("ALTER TABLE shelves ADD COLUMN iterations INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): QingYueDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 QingYueDatabase::class.java,
                 "qingyue.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

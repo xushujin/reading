@@ -35,7 +35,7 @@ interface LibraryDao {
     @Query("SELECT * FROM books WHERE documentUri = :uri LIMIT 1")
     suspend fun findBookByUri(uri: String): BookEntity?
 
-    @Query("SELECT * FROM books WHERE metaLoaded = 0 AND format = :format")
+    @Query("SELECT * FROM books WHERE metaLoaded = 0 AND format = :format AND encrypted = 0")
     suspend fun findBooksPendingMeta(format: String): List<BookEntity>
 
     @Query("SELECT * FROM shelves WHERE treeUri = :uri LIMIT 1")
@@ -46,6 +46,27 @@ interface LibraryDao {
 
     @Query("SELECT * FROM shelves ORDER BY addedAt ASC")
     suspend fun allShelves(): List<ShelfEntity>
+
+    /** 全部书架的实时流：加密分组解锁状态的派生计算要按书架逐个判。 */
+    @Query("SELECT * FROM shelves ORDER BY addedAt ASC")
+    fun observeAllShelves(): Flow<List<ShelfEntity>>
+
+    /** 写入分组的加密锁信息；解除加密时传 encrypted = false、密钥字段全 null。 */
+    @Query(
+        "UPDATE shelves SET encrypted = :encrypted, salt = :salt, " +
+            "wrappedKey = :wrappedKey, iterations = :iterations WHERE id = :id"
+    )
+    suspend fun updateShelfLock(
+        id: Long,
+        encrypted: Boolean,
+        salt: String?,
+        wrappedKey: String?,
+        iterations: Int,
+    )
+
+    /** 某个书架下仍处于加密状态的书籍 —— 解除加密时逐本还原。 */
+    @Query("SELECT * FROM books WHERE shelfId = :shelfId AND encrypted = 1")
+    suspend fun encryptedBooksOfShelf(shelfId: Long): List<BookEntity>
 
     @Query("SELECT documentUri FROM books")
     suspend fun allBookUris(): List<String>

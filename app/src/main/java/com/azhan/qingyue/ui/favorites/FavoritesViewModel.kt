@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,9 +33,24 @@ class FavoritesViewModel(
     val clips: StateFlow<List<ClipEntity>> = library.observeClips()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** 收藏的电子书。与首页「收藏」分组同源，只是这里全列出来。 */
-    val favoriteBooks: StateFlow<List<BookEntity>> = library.observeFavorites()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /**
+     * 收藏的电子书。与首页「收藏」分组同源，只是这里全列出来。
+     *
+     * 锁定分组里收藏的书在这里同样隐藏 —— 收藏页不该成为绕过加密的旁门。
+     * 摘录不受影响：那是用户亲手抄下来的文字，本身就有独立价值。
+     */
+    val favoriteBooks: StateFlow<List<BookEntity>> =
+        combine(
+            library.observeFavorites(),
+            library.observeShelves(),
+            library.unlockedShelfIds,
+        ) { books, shelves, unlocked ->
+            val locked = shelves.asSequence()
+                .filter { it.encrypted && it.id !in unlocked }
+                .map { it.id }
+                .toSet()
+            books.filter { it.shelfId !in locked }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _tab = MutableStateFlow(FavoriteTab.CLIPS)
     val tab: StateFlow<FavoriteTab> = _tab.asStateFlow()

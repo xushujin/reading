@@ -18,6 +18,23 @@ data class ShelfEntity(
     val treeUri: String,
     val addedAt: Long = System.currentTimeMillis(),
     val lastScanAt: Long = 0L,
+    /**
+     * 分组是否已加密。加密后：组内书籍文件被改写成隐藏密文文件，
+     * 列表在解锁前不可见（books 由 ViewModel 掩蔽为空）。
+     *
+     * `defaultValue` 必须显式声明且与 MIGRATION_3_4 的 SQL 一致 ——
+     * `ALTER TABLE ADD COLUMN` 对 NOT NULL 列必须带 DEFAULT，
+     * Room 校验迁移时会比对实体 schema 的默认值。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val encrypted: Boolean = false,
+    /** 16 字节随机盐（Base64）。PBKDF2 派生 KEK 用。 */
+    val salt: String? = null,
+    /** 被密码包裹的文件密钥（Base64(IV + AES-GCM 密文)）。密码不落盘。 */
+    val wrappedKey: String? = null,
+    /** PBKDF2 迭代次数。 */
+    @ColumnInfo(defaultValue = "0")
+    val iterations: Int = 0,
 )
 
 /**
@@ -69,6 +86,13 @@ data class BookEntity(
      */
     @ColumnInfo(defaultValue = "0")
     val isFavorite: Boolean = false,
+    /**
+     * 这本书的文件是否已被加密成隐藏密文文件（`.<uuid>.qyenc`）。
+     * 加密书只有在其分组处于解锁状态（[com.azhan.qingyue.security.CryptoSession] 里有密钥）
+     * 时才能加载阅读。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val encrypted: Boolean = false,
 )
 
 /** 书架分组查询结果。 */

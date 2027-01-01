@@ -28,8 +28,8 @@ android {
         applicationId = "com.azhan.qingyue"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.3.21"
+        versionCode = 31
+        versionName = "1.3.22"
 
         vectorDrawables { useSupportLibrary = true }
         resourceConfigurations += listOf("zh", "en")
