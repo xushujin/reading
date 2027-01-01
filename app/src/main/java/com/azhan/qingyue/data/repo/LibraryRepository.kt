@@ -91,6 +91,9 @@ class LibraryRepository(
             shelves.map { shelf -> shelf.copy(books = shelf.books.sortedWith(BOOK_ORDER)) }
         }
 
+    /** 全部书架的轻量流（不带书目）。锁定分组的过滤只关心加密/解锁状态。 */
+    fun observeShelfLockStates(): Flow<List<ShelfEntity>> = dao.observeAllShelves()
+
     /** 首页「最近阅读」只展示最近 3 本，多了会把纵向空间挤掉。 */
     fun observeRecent(limit: Int = 3): Flow<List<BookEntity>> = dao.observeRecentBooks(limit)
 

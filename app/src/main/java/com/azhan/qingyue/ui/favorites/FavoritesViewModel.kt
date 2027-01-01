@@ -43,7 +43,7 @@ class FavoritesViewModel(
     val favoriteBooks: StateFlow<List<BookEntity>> =
         combine(
             library.observeFavorites(),
-            library.observeShelves(),
+            library.observeShelfLockStates(),
             library.unlockedShelfIds,
         ) { books: List<BookEntity>, shelves: List<ShelfEntity>, unlocked: Set<Long> ->
             val locked = shelves.asSequence()
