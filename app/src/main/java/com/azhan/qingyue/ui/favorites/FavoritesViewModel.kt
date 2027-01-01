@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
+import com.azhan.qingyue.data.local.ShelfEntity
 import com.azhan.qingyue.data.repo.LibraryRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,7 +45,7 @@ class FavoritesViewModel(
             library.observeFavorites(),
             library.observeShelves(),
             library.unlockedShelfIds,
-        ) { books, shelves, unlocked ->
+        ) { books: List<BookEntity>, shelves: List<ShelfEntity>, unlocked: Set<Long> ->
             val locked = shelves.asSequence()
                 .filter { it.encrypted && it.id !in unlocked }
                 .map { it.id }

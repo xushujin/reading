@@ -218,10 +218,14 @@ class LibraryRepository(
      * 缺读或缺写都返回 [DeleteFileResult.NO_PERMISSION]，由 UI 引导补授权。
      */
     suspend fun deleteDocument(book: BookEntity): DeleteFileResult = withContext(Dispatchers.IO) {
-        val uri = Uri.parse(book.documentUri)
-        if (!hasTreePermission(uri, needWrite = true)) {
+        // 授权挂在书架的 tree uri 上，直接用它检查 —— 比从 documentUri 反推更可靠，
+        // 也避免了 DocumentsContract.getTreeDocumentUri（hide API，公开 SDK 里没有）。
+        val shelf = dao.findShelf(book.shelfId)
+        val treeUri = shelf?.treeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (treeUri == null || !hasTreePermission(treeUri, needWrite = true)) {
             return@withContext DeleteFileResult.NO_PERMISSION
         }
+        val uri = Uri.parse(book.documentUri)
         try {
             val document = DocumentFile.fromSingleUri(context, uri)
             when {
@@ -239,13 +243,11 @@ class LibraryRepository(
     }
 
     /**
-     * 检查文档所在树目录的持久化授权。文档 uri 形如
-     * `content://…/tree/<treeId>/document/<docId>`，授权记录挂在 tree 部分上。
+     * 检查书架目录的持久化授权。授权记录的 uri 就是当初 takePersistableUriPermission
+     * 时传入的 tree uri（与 [com.azhan.qingyue.data.local.ShelfEntity.treeUri] 同一来源），
+     * 直接按它比较。
      */
-    private fun hasTreePermission(documentUri: Uri, needWrite: Boolean): Boolean {
-        val treeUri = runCatching { DocumentsContract.getTreeDocumentUri(documentUri) }
-            .getOrNull()
-            ?: return !needWrite
+    private fun hasTreePermission(treeUri: Uri, needWrite: Boolean): Boolean {
         val permissions = context.contentResolver.persistedUriPermissions
         val read = permissions.any { it.uri == treeUri && it.isReadPermission }
         val write = permissions.any { it.uri == treeUri && it.isWritePermission }
@@ -321,10 +323,11 @@ class LibraryRepository(
 
             val failed = mutableListOf<String>()
             var count = 0
+            val treeUri = Uri.parse(shelf.treeUri)
             books.forEachIndexed { index, book ->
                 _cryptoProgress.value = CryptoProgress("encrypt", index, books.size, book.title)
                 runCatching {
-                    val newUri = encryptBookFile(book, key)
+                    val newUri = encryptBookFile(book, key, treeUri)
                     dao.updateBook(book.copy(documentUri = newUri, encrypted = true))
                 }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
             }
@@ -363,6 +366,12 @@ class LibraryRepository(
             if (!shelf.encrypted) return@withContext ShelfCryptoResult.Failed("这个分组没有加密")
             val key = unwrapLockKey(shelf.salt, shelf.wrappedKey, shelf.iterations, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
+            // 还原文件要创建文档 + 删除密文，同样需要写权限；提前拦住避免解到一半才失败
+            if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
+                return@withContext ShelfCryptoResult.Failed(
+                    "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
+                )
+            }
             val books = dao.encryptedBooksOfShelf(shelfId)
 
             // 与加密同理：先注册会话再动文件，失败也留着密钥继续读密文。
@@ -371,10 +380,11 @@ class LibraryRepository(
 
             val failed = mutableListOf<String>()
             var count = 0
+            val treeUri = Uri.parse(shelf.treeUri)
             books.forEachIndexed { index, book ->
                 _cryptoProgress.value = CryptoProgress("decrypt", index, books.size, book.title)
                 runCatching {
-                    val restoredUri = decryptBookFile(book, key)
+                    val restoredUri = decryptBookFile(book, key, treeUri)
                     dao.updateBook(book.copy(documentUri = restoredUri, encrypted = false))
                 }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
             }
@@ -402,9 +412,9 @@ class LibraryRepository(
     }
 
     /** 单本加密：写密文 → 删明文 → 返回密文 uri。任一步失败都把密文清掉、原文件保持原样。 */
-    private fun encryptBookFile(book: BookEntity, key: SecretKeySpec): String {
+    private fun encryptBookFile(book: BookEntity, key: SecretKeySpec, treeUri: Uri): String {
         val childUri = Uri.parse(book.documentUri)
-        val parentUri = parentDocumentUriOf(childUri)
+        val parentUri = parentDocumentUriOf(treeUri, childUri)
         val plain = readDocumentBytes(childUri, book.fileName)
         val cipher = ShelfCrypto.sealFile(plain, key)
         val newUri = createDocumentAt(parentUri, "application/octet-stream", ShelfCrypto.newHiddenName())
@@ -420,9 +430,9 @@ class LibraryRepository(
     }
 
     /** 单本还原：写明文 → 删密文 → 返回明文 uri。任一步失败都把还原文件清掉、密文保持原样。 */
-    private fun decryptBookFile(book: BookEntity, key: SecretKeySpec): String {
+    private fun decryptBookFile(book: BookEntity, key: SecretKeySpec, treeUri: Uri): String {
         val childUri = Uri.parse(book.documentUri)
-        val parentUri = parentDocumentUriOf(childUri)
+        val parentUri = parentDocumentUriOf(treeUri, childUri)
         val cipher = readDocumentBytes(childUri, book.fileName)
         val plain = ShelfCrypto.openFile(cipher, key)
             ?: throw IllegalStateException("解密失败：密钥不匹配或文件已损坏")
@@ -438,9 +448,11 @@ class LibraryRepository(
         return restored.toString()
     }
 
-    /** 书籍文档一定在某个树目录里：由文档 uri 反推它所在子目录的 document uri。 */
-    private fun parentDocumentUriOf(documentUri: Uri): Uri {
-        val treeUri = DocumentsContract.getTreeDocumentUri(documentUri)
+    /**
+     * 书籍文档一定在某个树目录里：由书架的 tree uri + 文档 uri
+     * 反推它所在子目录的 document uri。
+     */
+    private fun parentDocumentUriOf(treeUri: Uri, documentUri: Uri): Uri {
         val docId = DocumentsContract.getDocumentId(documentUri)
         // 书籍文件至少有一层目录，所以截到最后一个「/」之前一定是其父目录 id
         val parentDocId = docId.substringBeforeLast('/')

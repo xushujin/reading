@@ -43,7 +43,10 @@ class BookshelfViewModel(
      * 解锁状态由仓库层的内存会话决定，进程重启后一律回到锁定。
      */
     val shelves: StateFlow<List<ShelfWithBooks>> =
-        combine(library.observeShelves(), library.unlockedShelfIds) { list, unlocked ->
+        combine(
+            library.observeShelves(),
+            library.unlockedShelfIds,
+        ) { list: List<ShelfWithBooks>, unlocked: Set<Long> ->
             list.map { shelf ->
                 if (shelf.shelf.encrypted && shelf.shelf.id !in unlocked) {
                     shelf.copy(books = emptyList())
@@ -59,7 +62,7 @@ class BookshelfViewModel(
             library.observeRecent(),
             library.observeShelves(),
             library.unlockedShelfIds,
-        ) { books, list, unlocked ->
+        ) { books: List<BookEntity>, list: List<ShelfWithBooks>, unlocked: Set<Long> ->
             val locked = list.asSequence()
                 .filter { it.shelf.encrypted && it.shelf.id !in unlocked }
                 .map { it.shelf.id }
@@ -145,6 +148,13 @@ class BookshelfViewModel(
     fun submitCryptoPassword(password: String) {
         val request = _pendingCrypto.value ?: return
         if (_cryptoBusy.value) return
+        // 先把分组名解出来：下面 when (result) 的分支里 request 不在
+        // when (request) 的分支作用域内，smart cast 不到具体类型，拿不到 shelf。
+        val shelfName = when (request) {
+            is CryptoRequest.Encrypt -> request.shelf.name
+            is CryptoRequest.Unlock -> request.shelf.name
+            is CryptoRequest.Decrypt -> request.shelf.name
+        }
         viewModelScope.launch {
             _cryptoBusy.value = true
             _cryptoError.value = null
@@ -158,7 +168,7 @@ class BookshelfViewModel(
                 is ShelfCryptoResult.Encrypted -> {
                     _pendingCrypto.value = null
                     _message.value = if (result.failed.isEmpty()) {
-                        "已加密「${request.shelf.name}」，共 ${result.count} 本（原文件已替换为密文）"
+                        "已加密「$shelfName」，共 ${result.count} 本（原文件已替换为密文）"
                     } else {
                         "已加密 ${result.count} 本，${result.failed.size} 本失败：「${result.failed.first()}」"
                     }
@@ -166,13 +176,13 @@ class BookshelfViewModel(
 
                 is ShelfCryptoResult.Unlocked -> {
                     _pendingCrypto.value = null
-                    _message.value = "已解锁「${request.shelf.name}」，共 ${result.count} 本"
+                    _message.value = "已解锁「$shelfName」，共 ${result.count} 本"
                 }
 
                 is ShelfCryptoResult.Decrypted -> {
                     _pendingCrypto.value = null
                     _message.value = if (result.failed.isEmpty()) {
-                        "已解除加密「${request.shelf.name}」，还原 ${result.count} 本"
+                        "已解除加密「$shelfName」，还原 ${result.count} 本"
                     } else {
                         "已还原 ${result.count} 本，仍有 ${result.failed.size} 本未还原" +
                             "（分组保持加密）：「${result.failed.first()}」"
