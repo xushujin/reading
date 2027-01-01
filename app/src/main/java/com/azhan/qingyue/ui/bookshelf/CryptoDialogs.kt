@@ -56,7 +56,11 @@ sealed interface CryptoRequest {
 
 /** 需要设置新密码（出现「再输入一次」确认框）的请求。 */
 private val CryptoRequest.needsConfirm: Boolean
-    get() = (this is CryptoRequest.Encrypt || this is CryptoRequest.EncryptBook) && setup
+    get() = when (this) {
+        is CryptoRequest.Encrypt -> setup
+        is CryptoRequest.EncryptBook -> setup
+        else -> false
+    }
 
 /**
  * 分组 / 单本加密的密码对话框：加密（设密码 + 确认）、解锁、解除加密、
