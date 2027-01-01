@@ -85,22 +85,33 @@ internal fun CryptoPasswordDialog(
             if (request.change) "修改「${request.shelf.name}」的锁定密码"
             else "设置「${request.shelf.name}」的锁定密码"
         is CryptoRequest.UnlockShelf -> "解锁「${request.shelf.name}」"
-        is CryptoRequest.UnlockBook -> "解锁「${request.book.title}」"
+        is CryptoRequest.UnlockBook ->
+            if (request.book.format.isBlank()) "解锁加密文件"
+            else "解锁「${request.book.title}」"
         is CryptoRequest.DecryptShelf -> "解除加密「${request.shelf.name}」"
-        is CryptoRequest.DecryptBook -> "解除加密「${request.book.title}」"
+        is CryptoRequest.DecryptBook ->
+            if (request.book.format.isBlank()) "解除加密文件"
+            else "解除加密「${request.book.title}」"
     }
     val desc = when (request) {
         is CryptoRequest.SetPassword ->
             "设置这个列表的锁定密码。之后加密整个列表或某本书都不再需要输入密码，" +
                 "只有解密（阅读加密书 / 解除加密）时才需要。\n\n" +
                 "密码不保存、无法找回 —— 忘记密码将无法解开加密文件。" +
+                "但加密文件自带恢复信息：卸载重装后重新添加原目录，输入这个密码即可恢复。" +
                 if (request.thenEncryptShelf) "\n\n设置完成后会立即加密整个列表。"
                 else if (request.thenEncryptBookId != null) "\n\n设置完成后会立即加密这本书。"
                 else ""
         is CryptoRequest.UnlockShelf ->
-            "输入分组锁定密码，解锁后即可阅读这个列表里的加密书。"
+            "输入分组锁定密码，解锁后即可阅读这个列表里的加密书。" +
+                "\n\n卸载重装后重新添加原目录，也可以在这里输入原密码恢复。"
         is CryptoRequest.UnlockBook ->
-            "输入分组锁定密码，解锁后即可阅读这本书。"
+            if (request.book.format.isBlank()) {
+                "输入原分组密码，解开这个加密文件并找回原来的书名。" +
+                    "\n\n卸载重装后重新添加目录时，也是在这里输入原密码恢复。"
+            } else {
+                "输入分组锁定密码，解锁后即可阅读这本书。"
+            }
         is CryptoRequest.DecryptShelf ->
             "解除加密会把列表里的密文还原成原来的明文文件并删除密文，密码保留。" +
                 "\n\n需要输入分组锁定密码确认。"

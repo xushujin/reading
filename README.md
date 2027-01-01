@@ -52,8 +52,12 @@
   - **加密免密**：列表有密码后，「加密整个列表」和「加密此书」都直接执行，不再弹
     密码框。书籍文件被改写成 `.qyenc` 隐藏密文文件（AES-256-GCM，原文件删除），
     文件管理器里看不见也读不懂；
+  - **卸载重装可恢复**：v2 密文文件自带恢复头（salt / 迭代次数 / 被密码包裹的文件密钥）
+    与原文件名（放在 GCM 密文里），不依赖应用数据库。卸载重装后重新添加原目录，
+    扫描会发现这些密文并显示为 🔒「加密文件」；输入原密码即可解锁阅读或还原为
+    原文件名的明文。旧 v1 密文在升级后第一次解锁时会自动重写成 v2 格式；
   - **加密状态直观可见**：加密的书在书架 / 搜索 / 最近阅读 / 收藏页里仍显示原位，
-    标题旁带 🔒，分组头显示 🔒「已加密」；重扫会跳过密文文件，不会多出条目；
+    标题旁带 🔒，分组头显示 🔒「已加密」；重扫不会把密文当新书多出条目；
   - **只有解密要密码**：点击 🔒 书或「解除加密…」时输入分组锁定密码 —— 解密到
     内存用于阅读（同一分组本次进程内免重复输入），或把密文还原成明文文件并删除密文。
     「解除加密」后锁定密码保留，之后还能继续一键加密；
@@ -220,13 +224,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 | 包 | 路径 | 体积 |
 |---|---|---|
-| release（推荐） | `app/build/outputs/apk/release/QingYue-1.3.24-release.apk` | **1.3 MB** |
-| debug（便于看崩溃堆栈） | `app/build/outputs/apk/debug/QingYue-1.3.24-debug.apk` | 16.7 MB |
+| release（推荐） | `app/build/outputs/apk/release/QingYue-1.3.25-release.apk` | **1.3 MB** |
+| debug（便于看崩溃堆栈） | `app/build/outputs/apk/debug/QingYue-1.3.25-debug.apk` | 16.7 MB |
 
 装到手机：
 
 ```bash
-adb install -r app/build/outputs/apk/release/QingYue-1.3.24-release.apk
+adb install -r app/build/outputs/apk/release/QingYue-1.3.25-release.apk
 ```
 
 也可以直接把 APK 传到手机上点击安装（需要允许「安装未知来源应用」）。
@@ -249,14 +253,14 @@ release 包用 `keystore/qingyue-release.jks` 签名：
 仓库自带 `.github/workflows/build-apk.yml`：**打 tag 才触发**（也可在 Actions 页手动触发）。
 
 ```bash
-git tag v1.3.24          # 需以 v 开头，建议与 versionName 一致
-git push origin v1.3.24  # 推上去即触发编译
+git tag v1.3.25          # 需以 v 开头，建议与 versionName 一致
+git push origin v1.3.25  # 推上去即触发编译
 ```
 
 产物有两个去处：
 
 - **GitHub Release**（仅 tag 构建）：自动创建/更新对应 tag 的 Release，并把 APK
-  作为附件挂上去，文件名形如 `QingYue-v1.3.24.apk`
+  作为附件挂上去，文件名形如 `QingYue-v1.3.25.apk`
   （**附件名必须纯 ASCII**：GitHub 会删掉 Release 资源名里的非 ASCII 字符）。
   已存在同名 Release 时会**覆盖**附件（`gh release upload --clobber`），可安全重跑。
 - **Artifact**（tag 与手动触发都有）：名为 `qingyue-release-apk`，保留 90 天。
@@ -433,6 +437,10 @@ surface、14dp 圆角、tonal 归零，外加一条和封面同款的细边框
 
 **已验证：**
 
+- **1.3.25**：v2 自描述密文（文件头带 salt / wrappedKey、密文内嵌原文件名）——
+  卸载重装后重新添加目录即可发现加密文件并输入原密码恢复；旧 v1 密文在解锁时
+  自动升级为 v2；`ShelfCryptoTest` 新增 v2 往返 / 重装恢复 / 重包裹 / 篡改 /
+  路径穿越共 5 条用例（纯 JVM 验证）
 - **1.3.24**：加密体验重构 —— 先设列表密码、之后加密免密（文件密钥经 Android
   Keystore 包裹）、只有解密要密码；加密状态直观可见（🔒）；重扫跳过密文；
   有加密文件的列表禁止移除；数据库 v4→v5 加 `deviceWrappedKey`

@@ -263,6 +263,12 @@ class BookshelfViewModel(
 
             _message.value = when {
                 !result.isSuccess -> result.error
+                result.recoveredCount > 0 && result.addedCount > result.recoveredCount ->
+                    "已从「${result.shelfName}」添加 ${result.addedCount} 本，" +
+                        "其中 ${result.recoveredCount} 个加密文件待输入密码解锁"
+                result.recoveredCount > 0 ->
+                    "在「${result.shelfName}」发现 ${result.recoveredCount} 个加密文件，" +
+                        "展开列表输入原密码即可解锁或解密"
                 result.addedCount == 0 -> "「${result.shelfName}」里没有新的电子书"
                 else -> "已从「${result.shelfName}」添加 ${result.addedCount} 本"
             }

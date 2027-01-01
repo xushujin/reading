@@ -127,6 +127,133 @@ class ShelfCryptoTest {
     }
 
     @Test
+    fun `v2 加密解密往返并保留原文件名`() {
+        val key = ShelfCrypto.newFileKey()
+        val salt = ShelfCrypto.newSalt()
+        val wrapped = ShelfCrypto.wrapKey(key, password.toCharArray(), salt, ShelfCrypto.LOCK_ITERATIONS)
+        val plain = "第一段落。\n\n第二段落。".toByteArray(Charsets.UTF_8)
+
+        val cipher = ShelfCrypto.sealFileV2(
+            plain = plain,
+            fileName = "我的秘密之书.epub",
+            key = key,
+            salt = salt,
+            iterations = ShelfCrypto.LOCK_ITERATIONS,
+            wrappedKey = wrapped,
+        )
+        assertTrue(
+            cipher.copyOfRange(0, 8).contentEquals("QYENC002".toByteArray(Charsets.US_ASCII)),
+        )
+
+        val opened = ShelfCrypto.openFileWithName(cipher, key)
+        assertNotNull(opened)
+        assertEquals("我的秘密之书.epub", opened!!.fileName)
+        assertArrayEquals(plain, opened.bytes)
+        assertArrayEquals(plain, ShelfCrypto.openFile(cipher, key))
+    }
+
+    @Test
+    fun `v2 密文头可独立恢复密码与文件密钥`() {
+        // 模拟卸载重装：数据库没了，只留下密文文件本身与用户记得的密码。
+        val key = ShelfCrypto.newFileKey()
+        val salt = ShelfCrypto.newSalt()
+        val wrapped = ShelfCrypto.wrapKey(key, password.toCharArray(), salt, ShelfCrypto.LOCK_ITERATIONS)
+        val cipher = ShelfCrypto.sealFileV2(
+            plain = "重装后也能解开".toByteArray(Charsets.UTF_8),
+            fileName = "note.txt",
+            key = key,
+            salt = salt,
+            iterations = ShelfCrypto.LOCK_ITERATIONS,
+            wrappedKey = wrapped,
+        )
+
+        // 扫描只读取文件开头一小段。
+        val header = ShelfCrypto.parseV2Header(cipher.copyOf(ShelfCrypto.V2_HEADER_SCAN_BYTES))
+        assertNotNull(header)
+        assertEquals(ShelfCrypto.LOCK_ITERATIONS, header!!.iterations)
+        assertArrayEquals(salt, header.salt)
+        assertEquals(wrapped, header.wrappedKey)
+
+        val recoveredKey = ShelfCrypto.unwrapV2Key(cipher, password.toCharArray())
+        assertNotNull(recoveredKey)
+        assertArrayEquals(key.encoded, recoveredKey!!.encoded)
+        assertNull(ShelfCrypto.unwrapV2Key(cipher, "另一个密码".toCharArray()))
+
+        val opened = ShelfCrypto.openFileWithName(cipher, recoveredKey)
+        assertNotNull(opened)
+        assertEquals("note.txt", opened!!.fileName)
+        assertArrayEquals("重装后也能解开".toByteArray(Charsets.UTF_8), opened.bytes)
+    }
+
+    @Test
+    fun `v2 换密码重新包裹文件头后正文仍可解密`() {
+        val key = ShelfCrypto.newFileKey()
+        val oldSalt = ShelfCrypto.newSalt()
+        val oldWrapped = ShelfCrypto.wrapKey(
+            key,
+            password.toCharArray(),
+            oldSalt,
+            ShelfCrypto.LOCK_ITERATIONS,
+        )
+        val cipher = ShelfCrypto.sealFileV2(
+            plain = "正文".toByteArray(Charsets.UTF_8),
+            fileName = "book.md",
+            key = key,
+            salt = oldSalt,
+            iterations = ShelfCrypto.LOCK_ITERATIONS,
+            wrappedKey = oldWrapped,
+        )
+
+        val newPassword = "新密码456"
+        val newSalt = ShelfCrypto.newSalt()
+        val newWrapped = ShelfCrypto.wrapKey(
+            key,
+            newPassword.toCharArray(),
+            newSalt,
+            ShelfCrypto.LOCK_ITERATIONS,
+        )
+        val rewrapped = ShelfCrypto.rewrapV2Header(
+            cipher,
+            newSalt,
+            ShelfCrypto.LOCK_ITERATIONS,
+            newWrapped,
+        )
+        assertNotNull(rewrapped)
+        assertNull(ShelfCrypto.unwrapV2Key(rewrapped!!, password.toCharArray()))
+        val newKey = ShelfCrypto.unwrapV2Key(rewrapped, newPassword.toCharArray())
+        assertNotNull(newKey)
+        val opened = ShelfCrypto.openFileWithName(rewrapped, newKey!!)
+        assertNotNull(opened)
+        assertEquals("book.md", opened!!.fileName)
+        assertArrayEquals("正文".toByteArray(Charsets.UTF_8), opened.bytes)
+    }
+
+    @Test
+    fun `v2 密文被篡改时解密失败`() {
+        val key = ShelfCrypto.newFileKey()
+        val salt = ShelfCrypto.newSalt()
+        val wrapped = ShelfCrypto.wrapKey(key, password.toCharArray(), salt, ShelfCrypto.LOCK_ITERATIONS)
+        val cipher = ShelfCrypto.sealFileV2(
+            "内容".toByteArray(Charsets.UTF_8),
+            "a.txt",
+            key,
+            salt,
+            ShelfCrypto.LOCK_ITERATIONS,
+            wrapped,
+        )
+        val tampered = cipher.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        assertNull(ShelfCrypto.openFileWithName(tampered, key))
+    }
+
+    @Test
+    fun `v2 拒绝路径穿越文件名`() {
+        assertFalse(ShelfCrypto.isSafeFileName("../evil.txt"))
+        assertFalse(ShelfCrypto.isSafeFileName("a/b.txt"))
+        assertFalse(ShelfCrypto.isSafeFileName(""))
+        assertTrue(ShelfCrypto.isSafeFileName("正常书名.epub"))
+    }
+
+    @Test
     fun `隐藏密文文件名以点开头且使用 qyenc 扩展名`() {
         val name = ShelfCrypto.newHiddenName()
         assertTrue(name.startsWith("."))

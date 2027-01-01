@@ -294,7 +294,11 @@ fun BookshelfScreen(
         // 加密 / 解除加密进行中：整屏进度遮罩（此时不弹密码框）
         val progress = cryptoProgress
         if (progress != null) {
-            val verb = if (progress.action == "encrypt") "正在加密" else "正在解除加密"
+            val verb = when (progress.action) {
+                "encrypt" -> "正在加密"
+                "decrypt" -> "正在解除加密"
+                else -> "正在升级加密格式"
+            }
             val name = if (progress.currentName.isBlank()) "" else " · ${progress.currentName}"
             BusyOverlay("$verb ${progress.completed}/${progress.total}$name")
         } else if (busy) {

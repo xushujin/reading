@@ -93,6 +93,21 @@ interface LibraryDao {
     @Update
     suspend fun updateBook(book: BookEntity)
 
+    /**
+     * 恢复出来的 v2 密文打开/还原后拿回真实文件名与格式，刷新占位信息。
+     * 只更新加密书，避免旧请求覆盖已经解除加密的明文记录。
+     */
+    @Query(
+        "UPDATE books SET fileName = :fileName, title = :title, format = :format " +
+            "WHERE id = :id AND encrypted = 1"
+    )
+    suspend fun updateEncryptedBookIdentity(
+        id: Long,
+        fileName: String,
+        title: String,
+        format: String,
+    )
+
     @Query(
         "UPDATE books SET title = :title, author = :author, charCount = :charCount, " +
             "coverPath = :coverPath, metaLoaded = 1 WHERE id = :id"

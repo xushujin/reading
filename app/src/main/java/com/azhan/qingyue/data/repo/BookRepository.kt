@@ -76,25 +76,36 @@ class BookRepository(
             }
 
             val cipherBytes = readBytes(Uri.parse(book.documentUri), book.fileName)
-            // 加密书按需解密：阅读前必须已输入密码解开文件密钥（缓存在内存会话里）。
+            // 加密书按需解密：阅读前必须已输入密码解开文件密钥（缓存到内存会话里）。
             // 解出的明文只存在于内存解析链路里，磁盘上的密文原样保留。
+            var title = book.title
+            var format = book.format
             val bytes = if (book.encrypted) {
                 val key = CryptoSession.key(book.shelfId)
                     ?: error("这本书已加密，请输入密码解锁后阅读")
-                ShelfCrypto.openFile(cipherBytes, key)
+                val opened = ShelfCrypto.openFileWithName(cipherBytes, key)
                     ?: error("加密文件无法解密（密钥不匹配或文件已损坏）")
+                // v2 密文自带原文件名：重装恢复出来的占位记录在第一次打开时补回真实书名/格式。
+                opened.fileName?.let { originalName ->
+                    format = LibraryRepository.formatOf(originalName)
+                    title = LibraryRepository.titleFromFileName(originalName)
+                    if (originalName != book.fileName || format != book.format || title != book.title) {
+                        dao.updateEncryptedBookIdentity(book.id, originalName, title, format)
+                    }
+                }
+                opened.bytes
             } else {
                 cipherBytes
             }
-            val content = when (book.format.lowercase()) {
-                "epub" -> EpubParser.parse(bytes, book.title)
-                "mobi" -> MobiParser.parse(bytes, book.title)
+            val content = when (format.lowercase()) {
+                "epub" -> EpubParser.parse(bytes, title)
+                "mobi" -> MobiParser.parse(bytes, title)
                 "md", "markdown" -> MarkdownParser.parse(
                     TextDecoding.decode(bytes),
-                    book.title,
+                    title,
                 )
 
-                else -> TxtParser.parse(bytes, book.title)
+                else -> TxtParser.parse(bytes, title)
             }
 
             val document = BookDocumentBuilder.build(content)
@@ -102,7 +113,7 @@ class BookRepository(
             val coverPath = content.coverBytes?.let { saveCover(book.id, it) } ?: book.coverPath
             dao.updateBookMeta(
                 id = book.id,
-                title = content.title.ifBlank { book.title },
+                title = content.title.ifBlank { title },
                 author = content.author ?: book.author,
                 charCount = document.totalChars.toLong(),
                 coverPath = coverPath,

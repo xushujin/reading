@@ -208,7 +208,7 @@ internal fun BookRow(
 internal fun buildMetaLine(book: BookEntity): String {
     val parts = mutableListOf<String>()
     book.author?.takeIf { it.isNotBlank() }?.let { parts += it }
-    parts += book.format.uppercase()
+    parts += if (book.format.isBlank()) "加密文件" else book.format.uppercase()
     if (book.charCount > 0L) parts += formatCharCount(book.charCount)
     if (book.progress > 0.001f) parts += "已读 ${(book.progress * 100).toInt()}%"
     return parts.joinToString(" · ")

@@ -30,6 +30,8 @@ data class AddShelfResult(
     val addedCount: Int,
     val alreadyExists: Boolean = false,
     val error: String? = null,
+    /** 新发现的 v2 加密文件数：典型场景是卸载重装后重新添加原目录。 */
+    val recoveredCount: Int = 0,
 ) {
     val isSuccess: Boolean get() = error == null
 }
@@ -153,12 +155,13 @@ class LibraryRepository(
             // （旧版本只授过读权限，或系统回收过授权），这一步让「重新添加目录」
             // 真正把读写权限固定下来，而不是只靠选择器给的临时授权撑到进程结束。
             runCatching { persistPermission(treeUri) }
-            val added = scanShelf(existing.id, treeUri)
+            val scan = scanShelf(existing.id, treeUri)
             return@withContext AddShelfResult(
                 shelfId = existing.id,
                 shelfName = existing.name,
-                addedCount = added,
+                addedCount = scan.added,
                 alreadyExists = true,
+                recoveredCount = scan.recovered,
             )
         }
 
@@ -173,19 +176,24 @@ class LibraryRepository(
             return@withContext AddShelfResult(-1L, name, 0, error = "目录已存在")
         }
 
-        val added = scanShelf(shelfId, treeUri)
-        AddShelfResult(shelfId = shelfId, shelfName = name, addedCount = added)
+        val scan = scanShelf(shelfId, treeUri)
+        AddShelfResult(
+            shelfId = shelfId,
+            shelfName = name,
+            addedCount = scan.added,
+            recoveredCount = scan.recovered,
+        )
     }
 
     suspend fun rescanShelf(shelfId: Long): Int = withContext(Dispatchers.IO) {
         val shelf = dao.findShelf(shelfId) ?: return@withContext 0
-        scanShelf(shelfId, Uri.parse(shelf.treeUri))
+        scanShelf(shelfId, Uri.parse(shelf.treeUri)).added
     }
 
     suspend fun rescanAll(): Int = withContext(Dispatchers.IO) {
         var total = 0
         for (shelf in dao.allShelves()) {
-            total += scanShelf(shelf.id, Uri.parse(shelf.treeUri))
+            total += scanShelf(shelf.id, Uri.parse(shelf.treeUri)).added
         }
         total
     }
@@ -332,6 +340,14 @@ class LibraryRepository(
             )
             CryptoSession.register(shelfId, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+            // 已加密的文件同步新的包裹信息，之后卸载重装用当前密码也能从文件头恢复。
+            rewriteEncryptedFiles(
+                shelf = shelf,
+                key = key,
+                header = ShelfCrypto.V2Header(salt, ShelfCrypto.LOCK_ITERATIONS, wrapped),
+                onlyBookId = null,
+                reheader = true,
+            )
             ShelfCryptoResult.PasswordSet
         }
 
@@ -345,6 +361,8 @@ class LibraryRepository(
             }
             val key = deviceFileKey(shelf)
                 ?: return@withContext ShelfCryptoResult.Failed("请先输入一次列表密码以恢复加密能力")
+            val header = shelfV2Header(shelf)
+                ?: return@withContext ShelfCryptoResult.Failed("列表锁信息不完整，请重新设置列表密码")
             val books = dao.booksOfShelf(shelfId).filterNot { it.encrypted }
             if (books.isEmpty()) return@withContext ShelfCryptoResult.Failed("分组里没有需要加密的书")
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
@@ -359,7 +377,7 @@ class LibraryRepository(
             books.forEachIndexed { index, book ->
                 _cryptoProgress.value = CryptoProgress("encrypt", index, books.size, book.title)
                 runCatching {
-                    val newUri = encryptBookFile(book, key, treeUri)
+                    val newUri = encryptBookFile(book, key, header, treeUri)
                     dao.updateBook(book.copy(documentUri = newUri, encrypted = true))
                 }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
             }
@@ -381,6 +399,15 @@ class LibraryRepository(
             healDeviceWrappedKey(shelf, key)
             CryptoSession.register(shelfId, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+            shelfV2Header(shelf)?.let { header ->
+                rewriteEncryptedFiles(
+                    shelf = shelf,
+                    key = key,
+                    header = header,
+                    onlyBookId = null,
+                    reheader = false,
+                )
+            }
             ShelfCryptoResult.Unlocked(dao.encryptedBooksOfShelf(shelfId).size)
         }
 
@@ -417,8 +444,16 @@ class LibraryRepository(
             encryptedBooks.forEachIndexed { index, book ->
                 _cryptoProgress.value = CryptoProgress("decrypt", index, encryptedBooks.size, book.title)
                 runCatching {
-                    val restoredUri = decryptBookFile(book, key, treeUri)
-                    dao.updateBook(book.copy(documentUri = restoredUri, encrypted = false))
+                    val restored = decryptBookFile(book, key, treeUri)
+                    dao.updateBook(
+                        book.copy(
+                            documentUri = restored.uri,
+                            encrypted = false,
+                            fileName = restored.fileName,
+                            format = restored.format,
+                            title = restoredTitle(book, restored.fileName),
+                        ),
+                    )
                 }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
             }
             _cryptoProgress.value = null
@@ -449,13 +484,15 @@ class LibraryRepository(
             }
             val key = deviceFileKey(shelf)
                 ?: return@withContext ShelfCryptoResult.Failed("请先输入一次列表密码以恢复加密能力")
+            val header = shelfV2Header(shelf)
+                ?: return@withContext ShelfCryptoResult.Failed("列表锁信息不完整，请重新设置列表密码")
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
                 return@withContext ShelfCryptoResult.Failed(
                     "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
                 )
             }
 
-            val newUri = runCatching { encryptBookFile(book, key, Uri.parse(shelf.treeUri)) }
+            val newUri = runCatching { encryptBookFile(book, key, header, Uri.parse(shelf.treeUri)) }
                 .getOrElse {
                     return@withContext ShelfCryptoResult.Failed(it.message ?: "加密失败")
                 }
@@ -476,6 +513,15 @@ class LibraryRepository(
             healDeviceWrappedKey(shelf, key)
             CryptoSession.register(shelf.id, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+            shelfV2Header(shelf)?.let { header ->
+                rewriteEncryptedFiles(
+                    shelf = shelf,
+                    key = key,
+                    header = header,
+                    onlyBookId = book.id,
+                    reheader = false,
+                )
+            }
             ShelfCryptoResult.Unlocked(1)
         }
 
@@ -495,12 +541,20 @@ class LibraryRepository(
                 )
             }
 
-            val restoredUri = runCatching { decryptBookFile(book, key, Uri.parse(shelf.treeUri)) }
+            val restored = runCatching { decryptBookFile(book, key, Uri.parse(shelf.treeUri)) }
                 .getOrElse {
                     return@withContext ShelfCryptoResult.Failed(it.message ?: "解除加密失败")
                 }
             healDeviceWrappedKey(shelf, key)
-            dao.updateBook(book.copy(documentUri = restoredUri, encrypted = false))
+            dao.updateBook(
+                book.copy(
+                    documentUri = restored.uri,
+                    encrypted = false,
+                    fileName = restored.fileName,
+                    format = restored.format,
+                    title = restoredTitle(book, restored.fileName),
+                ),
+            )
             ShelfCryptoResult.Decrypted(1, emptyList())
         }
 
@@ -541,12 +595,44 @@ class LibraryRepository(
         }.getOrNull()
     }
 
-    /** 单本加密：写密文 → 删明文 → 返回密文 uri。任一步失败都把密文清掉、原文件保持原样。 */
-    private fun encryptBookFile(book: BookEntity, key: SecretKeySpec, treeUri: Uri): String {
+    /** 从数据库里的列表锁信息组装成 v2 密文头所需的字段。 */
+    private fun shelfV2Header(shelf: ShelfEntity): ShelfCrypto.V2Header? {
+        val salt = shelf.salt?.let {
+            runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull()
+        } ?: return null
+        val wrapped = shelf.wrappedKey?.takeIf { it.isNotBlank() } ?: return null
+        if (salt.size != 16 || shelf.iterations <= 0) return null
+        return ShelfCrypto.V2Header(salt, shelf.iterations, wrapped)
+    }
+
+    private data class RestoredFile(
+        val uri: String,
+        val fileName: String,
+        val format: String,
+    )
+
+    /** 恢复出来的文件名是原书名时用它刷新标题；旧 v1 密文沿用数据库里的标题。 */
+    private fun restoredTitle(book: BookEntity, restoredFileName: String): String =
+        if (book.format.isBlank()) titleFromFileName(restoredFileName) else book.title
+
+    /** 单本加密：写 v2 自描述密文 → 删明文 → 返回密文 uri。任一步失败都回滚，原文件保持原样。 */
+    private fun encryptBookFile(
+        book: BookEntity,
+        key: SecretKeySpec,
+        header: ShelfCrypto.V2Header,
+        treeUri: Uri,
+    ): String {
         val childUri = Uri.parse(book.documentUri)
         val parentUri = parentDocumentUriOf(treeUri, childUri)
         val plain = readDocumentBytes(childUri, book.fileName)
-        val cipher = ShelfCrypto.sealFile(plain, key)
+        val cipher = ShelfCrypto.sealFileV2(
+            plain = plain,
+            fileName = book.fileName,
+            key = key,
+            salt = header.salt,
+            iterations = header.iterations,
+            wrappedKey = header.wrappedKey,
+        )
         val newUri = createDocumentAt(parentUri, "application/octet-stream", ShelfCrypto.newHiddenName())
             ?: throw IllegalStateException("无法创建加密文件（可能缺少写权限）")
         try {
@@ -559,23 +645,106 @@ class LibraryRepository(
         return newUri.toString()
     }
 
-    /** 单本还原：写明文 → 删密文 → 返回明文 uri。任一步失败都把还原文件清掉、密文保持原样。 */
-    private fun decryptBookFile(book: BookEntity, key: SecretKeySpec, treeUri: Uri): String {
+    /** 单本还原：写明文 → 删密文 → 返回明文 uri 与恢复出的原文件名。任一步失败都回滚。 */
+    private fun decryptBookFile(book: BookEntity, key: SecretKeySpec, treeUri: Uri): RestoredFile {
         val childUri = Uri.parse(book.documentUri)
         val parentUri = parentDocumentUriOf(treeUri, childUri)
         val cipher = readDocumentBytes(childUri, book.fileName)
-        val plain = ShelfCrypto.openFile(cipher, key)
+        val opened = ShelfCrypto.openFileWithName(cipher, key)
             ?: throw IllegalStateException("解密失败：密钥不匹配或文件已损坏")
-        val restored = createDocumentAt(parentUri, mimeForFormat(book.format), book.fileName)
+        val fileName = opened.fileName ?: book.fileName
+        val format = if (opened.fileName != null) formatOf(fileName) else book.format
+        val restored = createDocumentAt(parentUri, mimeForFormat(format), fileName)
             ?: throw IllegalStateException("无法还原文件（可能缺少写权限）")
         try {
-            writeDocumentBytes(restored, plain, book.fileName)
+            writeDocumentBytes(restored, opened.bytes, fileName)
             if (!deleteDocByUri(childUri)) throw IllegalStateException("无法删除加密文件")
         } catch (t: Throwable) {
             runCatching { deleteDocByUri(restored) }
             throw t
         }
-        return restored.toString()
+        // SAF provider 遇到同名文件可能自动加序号，以实际创建出来的名字为准。
+        val actualName = DocumentFile.fromSingleUri(context, restored)?.name ?: fileName
+        val actualFormat = if (opened.fileName != null) formatOf(actualName) else format
+        return RestoredFile(restored.toString(), actualName, actualFormat)
+    }
+
+    /**
+     * 批量升级旧 v1 密文为 v2 自描述格式，或把已有 v2 密文的恢复头同步到当前密码包裹。
+     *
+     * - [reheader] = false：解锁时调用，只把旧的 v1 密文重写成 v2（已是 v2 的跳过）；
+     * - [reheader] = true：设置/修改密码后调用，把所有密文的文件头换成新的 salt/wrappedKey。
+     *
+     * 任一文件失败都不影响解锁/改密码本身（旧头仍可用或下次重试），但会尽量逐本完成。
+     * 没有写权限时直接跳过，只保留解锁能力。
+     */
+    private suspend fun rewriteEncryptedFiles(
+        shelf: ShelfEntity,
+        key: SecretKeySpec,
+        header: ShelfCrypto.V2Header,
+        onlyBookId: Long?,
+        reheader: Boolean,
+    ) {
+        val treeUri = Uri.parse(shelf.treeUri)
+        if (!hasTreePermission(treeUri, needWrite = true)) return
+        val books = dao.encryptedBooksOfShelf(shelf.id)
+            .filter { onlyBookId == null || it.id == onlyBookId }
+        if (books.isEmpty()) return
+        try {
+            books.forEachIndexed { index, book ->
+                _cryptoProgress.value = CryptoProgress("upgrade", index, books.size, book.title)
+                runCatching {
+                    val newUri = rewriteEncryptedFile(book, key, header, treeUri, reheader)
+                    if (newUri != null) dao.updateBook(book.copy(documentUri = newUri))
+                }
+            }
+        } finally {
+            _cryptoProgress.value = null
+        }
+    }
+
+    private fun rewriteEncryptedFile(
+        book: BookEntity,
+        key: SecretKeySpec,
+        header: ShelfCrypto.V2Header,
+        treeUri: Uri,
+        reheader: Boolean,
+    ): String? {
+        val childUri = Uri.parse(book.documentUri)
+        val parentUri = parentDocumentUriOf(treeUri, childUri)
+        // 先只读文件头判断：已是 v2 且不需要同步文件头时直接跳过，避免每次解锁都整本读一遍。
+        val oldV2 = readV2Header(childUri)
+        if (oldV2 != null) {
+            val headerMatches = oldV2.iterations == header.iterations &&
+                oldV2.wrappedKey == header.wrappedKey &&
+                oldV2.salt.contentEquals(header.salt)
+            if (!reheader || headerMatches) return null
+        }
+        val data = readDocumentBytes(childUri, book.fileName)
+        val updated = if (oldV2 != null) {
+            ShelfCrypto.rewrapV2Header(data, header.salt, header.iterations, header.wrappedKey)
+                ?: return null
+        } else {
+            val opened = ShelfCrypto.openFileWithName(data, key) ?: return null
+            ShelfCrypto.sealFileV2(
+                plain = opened.bytes,
+                fileName = book.fileName,
+                key = key,
+                salt = header.salt,
+                iterations = header.iterations,
+                wrappedKey = header.wrappedKey,
+            )
+        }
+        val newUri = createDocumentAt(parentUri, "application/octet-stream", ShelfCrypto.newHiddenName())
+            ?: return null
+        try {
+            writeDocumentBytes(newUri, updated, book.fileName)
+            if (!deleteDocByUri(childUri)) throw IllegalStateException("无法删除旧密文文件")
+        } catch (t: Throwable) {
+            runCatching { deleteDocByUri(newUri) }
+            throw t
+        }
+        return newUri.toString()
     }
 
     /**
@@ -665,47 +834,123 @@ class LibraryRepository(
     /**
      * 扫描目录下的电子书并入库。已存在的书（按 documentUri 判定）跳过，
      * 从而保留阅读进度不被覆盖。
+     *
+     * 同时识别 v2 自描述密文（文件名 `.<uuid>.qyenc`）：卸载重装后重新添加原目录时，
+     * 从密文头恢复列表的 salt/wrappedKey/iterations，并把这些密文作为「待解锁」的
+     * 加密书入库，之后输入原密码即可解锁阅读或还原明文。
      */
-    private suspend fun scanShelf(shelfId: Long, treeUri: Uri): Int {
-        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
+    private suspend fun scanShelf(shelfId: Long, treeUri: Uri): ScanOutcome {
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return ScanOutcome(0, 0)
 
-        val found = ArrayList<DocumentFile>(64)
+        val found = ArrayList<ScannedEntry>(64)
         walk(root, 0, found)
 
         val known = dao.allBookUris().toHashSet()
         val fresh = ArrayList<BookEntity>(found.size)
-        for (file in found) {
+        var recovered = 0
+        var headerFromFile: ShelfCrypto.V2Header? = null
+        for (entry in found) {
+            val file = entry.file
             val uri = file.uri.toString()
             if (uri in known) continue
             val fileName = file.name ?: continue
-            fresh += BookEntity(
-                shelfId = shelfId,
-                documentUri = uri,
-                fileName = fileName,
-                title = titleFromFileName(fileName),
-                format = formatOf(fileName),
-            )
+            val header = entry.header
+            if (header != null) {
+                if (headerFromFile == null) headerFromFile = header
+                val code = fileName.substringAfter('.').take(4).uppercase().ifBlank { "????" }
+                val placeholder = "加密文件 $code"
+                fresh += BookEntity(
+                    shelfId = shelfId,
+                    documentUri = uri,
+                    fileName = placeholder,
+                    title = placeholder,
+                    format = "",
+                    encrypted = true,
+                )
+                recovered += 1
+            } else {
+                fresh += BookEntity(
+                    shelfId = shelfId,
+                    documentUri = uri,
+                    fileName = fileName,
+                    title = titleFromFileName(fileName),
+                    format = formatOf(fileName),
+                )
+            }
         }
         if (fresh.isNotEmpty()) dao.insertBooks(fresh)
+
+        // 典型的重装恢复路径：新库里这个列表还没有锁信息，从密文头补回来。
+        // 已有锁信息的列表只补加密标志，不覆盖用户已有的密码包裹数据。
+        if (headerFromFile != null) {
+            val shelf = dao.findShelf(shelfId)
+            if (shelf != null) {
+                if (shelf.salt.isNullOrEmpty()) {
+                    dao.updateShelfLock(
+                        id = shelfId,
+                        encrypted = true,
+                        salt = Base64.encodeToString(headerFromFile.salt, Base64.NO_WRAP),
+                        wrappedKey = headerFromFile.wrappedKey,
+                        deviceWrappedKey = null,
+                        iterations = headerFromFile.iterations,
+                    )
+                } else if (!shelf.encrypted) {
+                    dao.setShelfEncrypted(shelfId, true)
+                }
+            }
+        }
         dao.touchShelf(shelfId, System.currentTimeMillis())
-        return fresh.size
+        return ScanOutcome(added = fresh.size, recovered = recovered)
     }
 
-    private fun walk(dir: DocumentFile, depth: Int, out: MutableList<DocumentFile>) {
+    private fun walk(dir: DocumentFile, depth: Int, out: MutableList<ScannedEntry>) {
         if (depth > MAX_SCAN_DEPTH) return
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         for (child in children) {
             val name = child.name ?: continue
-            // 加密密文是 .<uuid>.qyenc：既点开头隐藏，扩展名也不在支持列表里。
-            // 双保险跳过，避免个别 SAF provider 把点开头的名字改写后重扫多出条目。
-            if (name.startsWith('.') || formatOf(name) == ShelfCrypto.ENCRYPTED_EXTENSION) continue
             if (child.isDirectory) {
+                // 点开头目录（含隐藏密文目录）不扫，避免把隐藏内容当书。
+                if (name.startsWith('.')) continue
                 walk(child, depth + 1, out)
-            } else if (isSupported(name)) {
-                out += child
+                continue
             }
+            // 密文：支持 v2 自描述格式才纳入恢复列表；旧 v1 密文没有元数据，仍跳过。
+            if (formatOf(name) == ShelfCrypto.ENCRYPTED_EXTENSION) {
+                val header = readV2Header(child.uri)
+                if (header != null) out += ScannedEntry(child, header)
+                continue
+            }
+            if (name.startsWith('.')) continue
+            if (isSupported(name)) out += ScannedEntry(child, null)
         }
     }
+
+    /** 只读文件开头一小段，解析 v2 恢复头；读不到或不是 v2 返回 null。 */
+    private fun readV2Header(uri: Uri): ShelfCrypto.V2Header? {
+        val prefix = readDocumentPrefix(uri, ShelfCrypto.V2_HEADER_SCAN_BYTES) ?: return null
+        return ShelfCrypto.parseV2Header(prefix)
+    }
+
+    private fun readDocumentPrefix(uri: Uri, limit: Int): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(limit)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n < 0) break
+                total += n
+            }
+            buf.copyOf(total)
+        }
+    }.getOrNull()
+
+    private data class ScannedEntry(
+        val file: DocumentFile,
+        /** 非空表示这是 v2 加密文件的恢复头。 */
+        val header: ShelfCrypto.V2Header?,
+    )
+
+    private data class ScanOutcome(val added: Int, val recovered: Int)
 
     companion object {
         private const val MAX_SCAN_DEPTH = 8
