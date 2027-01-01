@@ -47,6 +47,9 @@ enum class DeleteFileResult {
 
 /** 分组加密操作的结果。 */
 sealed interface ShelfCryptoResult {
+    /** 分组锁定密码已设置或修改。 */
+    data object PasswordSet : ShelfCryptoResult
+
     /** 文件级加密完成。个别文件失败时 [failed] 非空：失败的书保持明文，列表仍会加密。 */
     data class Encrypted(val count: Int, val failed: List<String>) : ShelfCryptoResult
 
@@ -269,7 +272,7 @@ class LibraryRepository(
 
     // ------------------------------------------------------------ shelf crypto
 
-    /** 已解锁（内存里有文件密钥）的书架 id。加密分组在进程重启后回到锁定状态。 */
+    /** 已用密码解开过文件密钥的分组 id（仅用于阅读时免重复输密码，进程重启即清空）。 */
     private val _unlockedShelfIds = MutableStateFlow(CryptoSession.unlockedShelfIds())
     val unlockedShelfIds: StateFlow<Set<Long>> = _unlockedShelfIds.asStateFlow()
 
@@ -280,65 +283,74 @@ class LibraryRepository(
         dao.findShelf(shelfId)?.encrypted == true
     }
 
-    /** 已解锁的单本加密书 id（书自己的密码解锁，与分组解锁状态无关）。 */
-    private val _unlockedBookIds = MutableStateFlow(CryptoSession.unlockedBookIds())
-    val unlockedBookIds: StateFlow<Set<Long>> = _unlockedBookIds.asStateFlow()
+    /** 分组是否已设置锁定密码（salt 非空即已设）。 */
+    suspend fun hasShelfPassword(shelfId: Long): Boolean = withContext(Dispatchers.IO) {
+        dao.findShelf(shelfId)?.salt.isNullOrEmpty().not()
+    }
 
-    /** 某个书架下加密书的数量（分组密文 + 单本密文），移除书架前拦截用。 */
+    /** 某个书架下加密书的数量，移除书架前拦截用。 */
     suspend fun countEncryptedBooks(shelfId: Long): Int = withContext(Dispatchers.IO) {
         dao.countEncryptedBooks(shelfId)
     }
 
     /**
-     * 加密一个分组：组内每本未加密书的文件被改写成隐藏密文文件（`.<uuid>.qyenc`），
-     * 原明文文件删除。
+     * 设置（或修改）分组锁定密码 —— 不加密任何文件。
      *
-     * 分组还没有锁定密码时，输入的密码会先成为分组锁定密码（生成文件密钥并用它
-     * 包裹后存进分组记录）；已有密码时输入的密码会被验证，文件密钥解出来继续复用
-     * —— 同一分组的所有密文永远共用这一把密码。
-     *
-     * 中途个别文件失败（例如权限不足）不会丢数据：失败的书保持明文原样，
-     * 分组仍会加密，失败名单在结果里报给用户。
+     * 首次设置：生成一把文件密钥，两份包裹落盘 ——
+     * 密码包裹（解密时输入密码解开）与 Keystore 包裹（加密时免密取用）。
+     * 修改密码：复用同一把文件密钥，只换盐与新密码重新包裹，已有密文照常可读。
      */
-    suspend fun encryptShelf(shelfId: Long, password: String): ShelfCryptoResult =
+    suspend fun setShelfPassword(shelfId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val shelf = dao.findShelf(shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("目录不存在")
-            if (shelf.encrypted) return@withContext ShelfCryptoResult.Failed("这个分组已经加密了")
             if (password.length < 4) return@withContext ShelfCryptoResult.Failed("密码至少需要 4 位")
+
+            val key = if (shelf.salt.isNullOrEmpty()) {
+                ShelfCrypto.newFileKey()
+            } else {
+                // 改密码：保留文件密钥，避免已有密文失效
+                fileKeyForPassword(shelf, password)
+                    ?: return@withContext ShelfCryptoResult.Failed("原密码错误")
+            }
+            val salt = ShelfCrypto.newSalt()
+            val wrapped = ShelfCrypto.wrapKey(
+                key,
+                password.toCharArray(),
+                salt,
+                ShelfCrypto.LOCK_ITERATIONS,
+            )
+            val deviceWrapped = DeviceKeyWrap.wrap(key)
+            dao.updateShelfLock(
+                id = shelfId,
+                encrypted = shelf.encrypted,
+                salt = Base64.encodeToString(salt, Base64.NO_WRAP),
+                wrappedKey = wrapped,
+                deviceWrappedKey = deviceWrapped,
+                iterations = ShelfCrypto.LOCK_ITERATIONS,
+            )
+            CryptoSession.register(shelfId, key)
+            _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+            ShelfCryptoResult.PasswordSet
+        }
+
+    /** 加密分组内所有未加密的书 —— **免密**，直接取 Keystore 包裹的文件密钥。 */
+    suspend fun encryptShelf(shelfId: Long): ShelfCryptoResult =
+        withContext(Dispatchers.IO) {
+            val shelf = dao.findShelf(shelfId)
+                ?: return@withContext ShelfCryptoResult.Failed("目录不存在")
+            if (shelf.salt.isNullOrEmpty()) {
+                return@withContext ShelfCryptoResult.Failed("请先设置列表密码")
+            }
+            val key = deviceFileKey(shelf)
+                ?: return@withContext ShelfCryptoResult.Failed("请先输入一次列表密码以恢复加密能力")
             val books = dao.booksOfShelf(shelfId).filterNot { it.encrypted }
-            if (books.isEmpty()) return@withContext ShelfCryptoResult.Failed("分组里没有可以加密的书")
+            if (books.isEmpty()) return@withContext ShelfCryptoResult.Failed("分组里没有需要加密的书")
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
                 return@withContext ShelfCryptoResult.Failed(
                     "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
                 )
             }
-
-            // 文件密钥：分组已设锁定密码就验证并复用，没设就用输入的密码设一把
-            val key: SecretKeySpec
-            if (shelf.salt.isNullOrEmpty()) {
-                key = ShelfCrypto.newFileKey()
-                val salt = ShelfCrypto.newSalt()
-                // 先落锁、注册会话，再动文件 —— 中途被杀时分组保持加密、密钥仍在内存，
-                // 已处理的书正常读，未处理的书还是明文，不会出现「明文已删但密钥丢失」。
-                dao.updateShelfLock(
-                    id = shelfId,
-                    encrypted = true,
-                    salt = Base64.encodeToString(salt, Base64.NO_WRAP),
-                    wrappedKey = ShelfCrypto.wrapKey(
-                        key,
-                        password.toCharArray(),
-                        salt,
-                        ShelfCrypto.LOCK_ITERATIONS,
-                    ),
-                    iterations = ShelfCrypto.LOCK_ITERATIONS,
-                )
-            } else {
-                key = fileKeyFor(shelf, password)
-                    ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            }
-            CryptoSession.registerShelf(shelfId, key)
-            _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
 
             val failed = mutableListOf<String>()
             var count = 0
@@ -351,54 +363,42 @@ class LibraryRepository(
                 }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
             }
             _cryptoProgress.value = null
-            if (!shelf.salt.isNullOrEmpty()) {
-                // 复用旧锁：锁信息不变，只把「列表加密」标志置上
-                dao.updateShelfLock(
-                    id = shelfId,
-                    encrypted = true,
-                    salt = shelf.salt,
-                    wrappedKey = shelf.wrappedKey,
-                    iterations = shelf.iterations,
-                )
+            if (!shelf.encrypted) {
+                dao.setShelfEncrypted(shelfId, true)
             }
             dao.touchShelf(shelfId, System.currentTimeMillis())
             ShelfCryptoResult.Encrypted(count, failed)
         }
 
-    /** 输入分组锁定密码解锁列表：只把文件密钥解到内存会话，磁盘上的密文不动。 */
+    /** 解密分组（阅读用）：输入密码解开文件密钥并缓存到内存会话，磁盘密文不动。 */
     suspend fun unlockShelf(shelfId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val shelf = dao.findShelf(shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("目录不存在")
-            if (!shelf.encrypted) return@withContext ShelfCryptoResult.Failed("这个分组没有加密")
-            val key = fileKeyFor(shelf, password)
+            val key = fileKeyForPassword(shelf, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            CryptoSession.registerShelf(shelfId, key)
+            healDeviceWrappedKey(shelf, key)
+            CryptoSession.register(shelfId, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
-            ShelfCryptoResult.Unlocked(dao.booksOfShelf(shelfId).size)
+            ShelfCryptoResult.Unlocked(dao.encryptedBooksOfShelf(shelfId).size)
         }
 
-    /** 锁定列表：清掉内存里的文件密钥与组内所有书的会话副本，列表回到不可见。 */
+    /** 清除内存里的文件密钥：下次阅读加密书需要重新输入密码。 */
     suspend fun lockShelf(shelfId: Long) = withContext(Dispatchers.IO) {
-        CryptoSession.unregisterShelf(shelfId)
-        dao.booksOfShelf(shelfId).forEach { CryptoSession.unregisterBook(it.id) }
+        CryptoSession.unregister(shelfId)
         _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
-        _unlockedBookIds.value = CryptoSession.unlockedBookIds()
     }
 
     /**
-     * 解除列表加密：输入分组锁定密码后把组内每本密文还原成明文文件并删除密文。
-     * **锁定密码保留** —— 之后还可以继续加密整个列表或单本书。
-     * 全部成功才把「列表加密」标志清掉；有失败时列表保持加密，已还原的书保持明文。
+     * 解除分组加密：输入密码后把组内每本密文还原成明文文件并删除密文。
+     * **锁定密码保留**，之后仍可一键加密；全部成功才清「列表加密」标志。
      */
     suspend fun decryptShelf(shelfId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val shelf = dao.findShelf(shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("目录不存在")
-            if (!shelf.encrypted) return@withContext ShelfCryptoResult.Failed("这个分组没有加密")
-            val key = fileKeyFor(shelf, password)
+            val key = fileKeyForPassword(shelf, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            // 还原文件要创建文档 + 删除密文，同样需要写权限；提前拦住避免解到一半才失败
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
                 return@withContext ShelfCryptoResult.Failed(
                     "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
@@ -406,8 +406,8 @@ class LibraryRepository(
             }
             val encryptedBooks = dao.encryptedBooksOfShelf(shelfId)
 
-            // 与加密同理：先注册会话再动文件，失败也留着密钥继续读密文。
-            CryptoSession.registerShelf(shelfId, key)
+            healDeviceWrappedKey(shelf, key)
+            CryptoSession.register(shelfId, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
 
             val failed = mutableListOf<String>()
@@ -423,15 +423,8 @@ class LibraryRepository(
             _cryptoProgress.value = null
 
             if (failed.isEmpty()) {
-                // 只清「列表加密」标志，锁定密码保留
-                dao.updateShelfLock(
-                    id = shelfId,
-                    encrypted = false,
-                    salt = shelf.salt,
-                    wrappedKey = shelf.wrappedKey,
-                    iterations = shelf.iterations,
-                )
-                CryptoSession.unregisterShelf(shelfId)
+                dao.setShelfEncrypted(shelfId, false)
+                CryptoSession.unregister(shelfId)
                 _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
             }
             ShelfCryptoResult.Decrypted(count, failed)
@@ -439,63 +432,37 @@ class LibraryRepository(
 
     // ---------------- 单本加密 ----------------
     //
-    // 用的是**分组锁定密码**（先给分组设置密码，这里才有密码可用）。
-    // 单本密文的书在列表里仍可见（带锁标），解锁 / 锁定 / 删除都只影响这一本。
+    // 用所属分组的密码体系（加密免密取 Keystore 密钥，解密需输密码）。
+    // 单本密文的书在列表里仍可见（带 🔒 标），直观看出是否被加密。
 
-    /**
-     * 加密一本书：文件改写成隐藏密文、原明文删除，用**分组锁定密码**。
-     * 分组还没有锁定密码时，输入的密码会先成为分组锁定密码（列表本身不加密）。
-     * 加密完成后这本书处于锁定状态：列表里仍可见，输入分组密码才能阅读。
-     */
-    suspend fun encryptBook(bookId: Long, password: String): ShelfCryptoResult =
+    /** 加密一本书（免密），用分组文件密钥。分组未设密码时返回失败，由 UI 先引导设密码。 */
+    suspend fun encryptBook(bookId: Long): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val book = dao.findBook(bookId)
                 ?: return@withContext ShelfCryptoResult.Failed("找不到这本书")
             if (book.encrypted) return@withContext ShelfCryptoResult.Failed("这本书已经加密了")
-            if (password.length < 4) return@withContext ShelfCryptoResult.Failed("密码至少需要 4 位")
             val shelf = dao.findShelf(book.shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("找不到这本书所属的目录")
+            if (shelf.salt.isNullOrEmpty()) {
+                return@withContext ShelfCryptoResult.Failed("请先设置列表密码")
+            }
+            val key = deviceFileKey(shelf)
+                ?: return@withContext ShelfCryptoResult.Failed("请先输入一次列表密码以恢复加密能力")
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
                 return@withContext ShelfCryptoResult.Failed(
                     "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
                 )
             }
 
-            // 文件密钥：分组已设密码就验证并复用；没设就用输入的密码设置一把（列表本身不加密）
-            val key: SecretKeySpec
-            if (shelf.salt.isNullOrEmpty()) {
-                key = ShelfCrypto.newFileKey()
-                val salt = ShelfCrypto.newSalt()
-                dao.updateShelfLock(
-                    id = shelf.id,
-                    encrypted = false,
-                    salt = Base64.encodeToString(salt, Base64.NO_WRAP),
-                    wrappedKey = ShelfCrypto.wrapKey(
-                        key,
-                        password.toCharArray(),
-                        salt,
-                        ShelfCrypto.LOCK_ITERATIONS,
-                    ),
-                    iterations = ShelfCrypto.LOCK_ITERATIONS,
-                )
-            } else {
-                key = fileKeyFor(shelf, password)
-                    ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            }
-
-            // 文件先行（写密文 → 删明文，失败自动回滚），然后一条 UPDATE 原子落
-            // 「密文 uri + encrypted 标志」。中途被杀最坏留下一个孤儿密文文件，
-            // 书记录与原文件保持一致。
             val newUri = runCatching { encryptBookFile(book, key, Uri.parse(shelf.treeUri)) }
                 .getOrElse {
                     return@withContext ShelfCryptoResult.Failed(it.message ?: "加密失败")
                 }
             dao.updateBook(book.copy(documentUri = newUri, encrypted = true))
-            // 不注册会话：加密后这本书处于锁定状态，输入分组密码解锁后才能阅读
             ShelfCryptoResult.Encrypted(1, emptyList())
         }
 
-    /** 输入分组锁定密码解锁这本书：文件密钥的副本放进这本书的会话，其它书不受影响。 */
+    /** 解密单本书（阅读用）：输入密码解开分组密钥并缓存到会话。 */
     suspend fun unlockBook(bookId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val book = dao.findBook(bookId)
@@ -503,20 +470,15 @@ class LibraryRepository(
             if (!book.encrypted) return@withContext ShelfCryptoResult.Failed("这本书没有加密")
             val shelf = dao.findShelf(book.shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("找不到这本书所属的目录")
-            val key = fileKeyFor(shelf, password)
+            val key = fileKeyForPassword(shelf, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            CryptoSession.registerBook(bookId, key)
-            _unlockedBookIds.value = CryptoSession.unlockedBookIds()
+            healDeviceWrappedKey(shelf, key)
+            CryptoSession.register(shelf.id, key)
+            _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
             ShelfCryptoResult.Unlocked(1)
         }
 
-    /** 锁定单本加密的书：清掉这本书的会话副本，其它书不受影响。 */
-    suspend fun lockBook(bookId: Long) = withContext(Dispatchers.IO) {
-        CryptoSession.unregisterBook(bookId)
-        _unlockedBookIds.value = CryptoSession.unlockedBookIds()
-    }
-
-    /** 解除单本加密：这本书的密文还原成明文文件并删除密文，分组与其它书不变。 */
+    /** 解除单本加密：输入密码后把这一本的密文还原成明文并删除密文。 */
     suspend fun decryptBook(bookId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
             val book = dao.findBook(bookId)
@@ -524,7 +486,7 @@ class LibraryRepository(
             if (!book.encrypted) return@withContext ShelfCryptoResult.Failed("这本书没有加密")
             val shelf = dao.findShelf(book.shelfId)
                 ?: return@withContext ShelfCryptoResult.Failed("找不到这本书所属的目录")
-            val key = fileKeyFor(shelf, password)
+            val key = fileKeyForPassword(shelf, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
             if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
                 return@withContext ShelfCryptoResult.Failed(
@@ -536,25 +498,34 @@ class LibraryRepository(
                 .getOrElse {
                     return@withContext ShelfCryptoResult.Failed(it.message ?: "解除加密失败")
                 }
+            healDeviceWrappedKey(shelf, key)
             dao.updateBook(book.copy(documentUri = restoredUri, encrypted = false))
-            CryptoSession.unregisterBook(bookId)
-            _unlockedBookIds.value = CryptoSession.unlockedBookIds()
             ShelfCryptoResult.Decrypted(1, emptyList())
         }
 
-    /**
-     * 删除加密书的密文文件前的密码验证：不解锁、不改动任何加密状态，
-     * 只确认用户知道分组锁定密码 —— 密文一旦删除，有密码也无法恢复。
-     */
-    suspend fun verifyEncryptedBookPassword(book: BookEntity, password: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val shelf = dao.findShelf(book.shelfId) ?: return@withContext false
-            fileKeyFor(shelf, password) != null
-        }
+    /** 加密时免密取文件密钥：来自 Keystore 包裹的副本。 */
+    private fun deviceFileKey(shelf: ShelfEntity): SecretKeySpec? =
+        shelf.deviceWrappedKey?.let { DeviceKeyWrap.unwrap(it) }
 
-    /** 用分组锁定密码解出文件密钥；密码错误或分组还没设密码时返回 null。 */
-    private fun fileKeyFor(shelf: ShelfEntity, password: String): SecretKeySpec? =
+    /** 解密时用密码解出文件密钥；密码错误或分组还没设密码时返回 null。 */
+    private fun fileKeyForPassword(shelf: ShelfEntity, password: String): SecretKeySpec? =
         unwrapLockKey(shelf.salt, shelf.wrappedKey, shelf.iterations, password)
+
+    /**
+     * 卸载重装等情况下 Keystore 密钥会丢失，导致 deviceWrappedKey 解不开、
+     * 无法免密加密。用户成功用密码解密时顺带用当前 Keystore 重新包裹，自愈。
+     */
+    private suspend fun healDeviceWrappedKey(shelf: ShelfEntity, key: SecretKeySpec) {
+        if (deviceFileKey(shelf) != null) return
+        dao.updateShelfLock(
+            id = shelf.id,
+            encrypted = shelf.encrypted,
+            salt = shelf.salt,
+            wrappedKey = shelf.wrappedKey,
+            deviceWrappedKey = DeviceKeyWrap.wrap(key),
+            iterations = shelf.iterations,
+        )
+    }
 
     private fun unwrapLockKey(
         salt: String?,
@@ -724,7 +695,9 @@ class LibraryRepository(
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         for (child in children) {
             val name = child.name ?: continue
-            if (name.startsWith('.')) continue
+            // 加密密文是 .<uuid>.qyenc：既点开头隐藏，扩展名也不在支持列表里。
+            // 双保险跳过，避免个别 SAF provider 把点开头的名字改写后重扫多出条目。
+            if (name.startsWith('.') || formatOf(name) == ShelfCrypto.ENCRYPTED_EXTENSION) continue
             if (child.isDirectory) {
                 walk(child, depth + 1, out)
             } else if (isSupported(name)) {

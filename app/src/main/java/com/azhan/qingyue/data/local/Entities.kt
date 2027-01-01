@@ -30,8 +30,10 @@ data class ShelfEntity(
     val encrypted: Boolean = false,
     /** 16 字节随机盐（Base64）。PBKDF2 派生 KEK 用。 */
     val salt: String? = null,
-    /** 被密码包裹的文件密钥（Base64(IV + AES-GCM 密文)）。密码不落盘。 */
+    /** 被密码包裹的文件密钥（Base64(IV + AES-GCM 密文)）。解密时才需要密码解开。 */
     val wrappedKey: String? = null,
+    /** 被 Android Keystore 包裹的同一把文件密钥。加密时免密取用，密码不落盘。 */
+    val deviceWrappedKey: String? = null,
     /** PBKDF2 迭代次数。 */
     @ColumnInfo(defaultValue = "0")
     val iterations: Int = 0,

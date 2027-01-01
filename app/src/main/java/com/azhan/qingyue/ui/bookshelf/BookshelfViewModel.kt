@@ -34,36 +34,15 @@ class BookshelfViewModel(
     /**
      * 书架列表：组内**固定按文件名排序**，不随阅读时间跳动。
      *
-     * 加密且未解锁的分组在这里被掩蔽成空列表（标题保留、书目与进度全部隐藏）——
-     * 解锁状态由仓库层的内存会话决定，进程重启后一律回到锁定。
+     * 加密不再隐藏列表 —— 加密的书仍显示在原位，带 🔒 标记直观看出哪些被加密
+     * （阅读时才需要输入密码）。
      */
-    val shelves: StateFlow<List<ShelfWithBooks>> =
-        combine(
-            library.observeShelves(),
-            library.unlockedShelfIds,
-        ) { list: List<ShelfWithBooks>, unlocked: Set<Long> ->
-            list.map { shelf ->
-                if (shelf.shelf.encrypted && shelf.shelf.id !in unlocked) {
-                    shelf.copy(books = emptyList())
-                } else {
-                    shelf
-                }
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val shelves: StateFlow<List<ShelfWithBooks>> = library.observeShelves()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** 首页「最近阅读」只展示最近 3 本；锁定分组里的书不能借这个入口漏出去。 */
-    val recent: StateFlow<List<BookEntity>> =
-        combine(
-            library.observeRecent(),
-            library.observeShelves(),
-            library.unlockedShelfIds,
-        ) { books: List<BookEntity>, list: List<ShelfWithBooks>, unlocked: Set<Long> ->
-            val locked = list.asSequence()
-                .filter { it.shelf.encrypted && it.shelf.id !in unlocked }
-                .map { it.shelf.id }
-                .toSet()
-            books.filter { it.shelfId !in locked }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** 首页「最近阅读」只展示最近 3 本。 */
+    val recent: StateFlow<List<BookEntity>> = library.observeRecent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -100,9 +79,9 @@ class BookshelfViewModel(
     private val _pendingPermission = MutableStateFlow<PendingPermission?>(null)
     val pendingPermission: StateFlow<PendingPermission?> = _pendingPermission.asStateFlow()
 
-    // ---------- 分组加密 ----------
+    // ---------- 分组 / 单本加密 ----------
 
-    /** 非空时弹密码对话框（加密 / 解锁 / 解除加密）。 */
+    /** 非空时弹密码对话框（设置密码 / 解锁阅读 / 解除加密）。 */
     private val _pendingCrypto = MutableStateFlow<CryptoRequest?>(null)
     val pendingCrypto: StateFlow<CryptoRequest?> = _pendingCrypto.asStateFlow()
 
@@ -116,37 +95,58 @@ class BookshelfViewModel(
     /** 加密 / 解除加密的逐本进度，仓库层是单例，直接透传。 */
     val cryptoProgress: StateFlow<CryptoProgress?> = library.cryptoProgress
 
-    /** 内存会话里已解锁的分组 id，UI 用来区分「已加密」与「已加密且已解锁」。 */
+    /** 已用密码解开过文件密钥的分组 id —— 会话内阅读加密书免重复输密码。 */
     val unlockedShelves: StateFlow<Set<Long>> = library.unlockedShelfIds
 
-    /** 单本加密且已解锁的书 id。 */
-    val unlockedBooks: StateFlow<Set<Long>> = library.unlockedBookIds
-
-    fun openEncrypt(shelf: ShelfEntity) {
+    /** 设置或修改分组锁定密码。 */
+    fun openSetPassword(shelf: ShelfEntity, change: Boolean = false) {
         _cryptoError.value = null
-        // 分组还没有锁定密码时先设置它（弹「设密码 + 确认」框），否则输密码验证
-        _pendingCrypto.value = CryptoRequest.Encrypt(shelf, setup = shelf.salt.isNullOrEmpty())
+        _pendingCrypto.value = CryptoRequest.SetPassword(shelf, change = change)
     }
 
-    fun openUnlock(shelf: ShelfEntity) {
-        _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.Unlock(shelf)
+    /** 加密整个列表：已有密码直接免密执行；没密码先引导设密码再自动加密。 */
+    fun encryptShelf(shelf: ShelfEntity) {
+        if (shelf.salt.isNullOrEmpty()) {
+            _cryptoError.value = null
+            _pendingCrypto.value = CryptoRequest.SetPassword(shelf, thenEncryptShelf = true)
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val result = library.encryptShelf(shelf.id)
+            _busy.value = false
+            reportCryptoResult(result, shelf.name, "加密")
+        }
     }
 
-    fun openDecrypt(shelf: ShelfEntity) {
-        _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.Decrypt(shelf)
+    /** 加密单本书：已有密码直接免密执行；没密码先引导设密码再自动加密这本书。 */
+    fun encryptBook(book: BookEntity, shelf: ShelfEntity) {
+        if (shelf.salt.isNullOrEmpty()) {
+            _cryptoError.value = null
+            _pendingCrypto.value = CryptoRequest.SetPassword(shelf, thenEncryptBookId = book.id)
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val result = library.encryptBook(book.id)
+            _busy.value = false
+            reportCryptoResult(result, book.title, "加密")
+        }
     }
 
-    /** 单本加密一本书。setup = true 表示所属分组还没有锁定密码，先设置它。 */
-    fun openEncryptBook(book: BookEntity, setup: Boolean) {
+    fun openUnlockShelf(shelf: ShelfEntity) {
         _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.EncryptBook(book, setup)
+        _pendingCrypto.value = CryptoRequest.UnlockShelf(shelf)
     }
 
     fun openUnlockBook(book: BookEntity) {
         _cryptoError.value = null
         _pendingCrypto.value = CryptoRequest.UnlockBook(book)
+    }
+
+    fun openDecryptShelf(shelf: ShelfEntity) {
+        _cryptoError.value = null
+        _pendingCrypto.value = CryptoRequest.DecryptShelf(shelf)
     }
 
     fun openDecryptBook(book: BookEntity) {
@@ -160,100 +160,90 @@ class BookshelfViewModel(
         _cryptoError.value = null
     }
 
+    /** 统一把仓库结果转成提示语；失败时不清请求，对话框留在原地可重试。 */
+    private fun reportCryptoResult(result: ShelfCryptoResult, targetName: String, action: String) {
+        when (result) {
+            is ShelfCryptoResult.PasswordSet -> {
+                _pendingCrypto.value = null
+                _message.value = "已设置「$targetName」的锁定密码"
+            }
+
+            is ShelfCryptoResult.Encrypted -> {
+                _pendingCrypto.value = null
+                _message.value = when {
+                    result.failed.isEmpty() && result.count == 1 ->
+                        "已加密「$targetName」（原文件已替换为密文）"
+
+                    result.failed.isEmpty() ->
+                        "已加密「$targetName」，共 ${result.count} 本（原文件已替换为密文）"
+
+                    result.count == 0 -> "$action失败：「${result.failed.first()}」"
+                    else ->
+                        "已加密 ${result.count} 本，${result.failed.size} 本失败：" +
+                            "「${result.failed.first()}」"
+                }
+            }
+
+            is ShelfCryptoResult.Unlocked -> {
+                _pendingCrypto.value = null
+                _message.value = "已解锁「$targetName」"
+            }
+
+            is ShelfCryptoResult.Decrypted -> {
+                _pendingCrypto.value = null
+                _message.value = when {
+                    result.failed.isEmpty() && result.count == 1 ->
+                        "已解除加密「$targetName」"
+
+                    result.failed.isEmpty() ->
+                        "已解除加密「$targetName」，还原 ${result.count} 本"
+
+                    result.count == 0 -> "解除加密失败：「${result.failed.first()}」"
+                    else ->
+                        "已还原 ${result.count} 本，仍有 ${result.failed.size} 本未还原：" +
+                            "「${result.failed.first()}」"
+                }
+            }
+
+            is ShelfCryptoResult.Failed -> _cryptoError.value = result.message
+        }
+    }
+
     fun submitCryptoPassword(password: String) {
         val request = _pendingCrypto.value ?: return
         if (_cryptoBusy.value) return
-
-        // 删除加密书的密文：密码验证（不解锁、不改加密状态）通过后直接删这一本。
-        if (request is CryptoRequest.DeleteEncryptedBook) {
-            val book = request.book
-            viewModelScope.launch {
-                _cryptoBusy.value = true
-                _cryptoError.value = null
-                if (!library.verifyEncryptedBookPassword(book, password)) {
-                    _cryptoBusy.value = false
-                    _cryptoError.value = "密码错误"
-                    return@launch
-                }
-                _pendingCrypto.value = null
-                _cryptoBusy.value = false
-                deleteFileAndRecord(book)
-            }
-            return
-        }
-
-        // 先把目标名解出来：when (result) 的分支里 request 不在 when (request)
-        // 的分支作用域内，smart cast 不到具体类型，拿不到 shelf/book。
+        // 先把目标名与执行动作解出来：协程里不再依赖 request 的 smart cast。
         val targetName = when (request) {
-            is CryptoRequest.Encrypt -> request.shelf.name
-            is CryptoRequest.Unlock -> request.shelf.name
-            is CryptoRequest.Decrypt -> request.shelf.name
-            is CryptoRequest.EncryptBook -> request.book.title
+            is CryptoRequest.SetPassword -> request.shelf.name
+            is CryptoRequest.UnlockShelf -> request.shelf.name
             is CryptoRequest.UnlockBook -> request.book.title
+            is CryptoRequest.DecryptShelf -> request.shelf.name
             is CryptoRequest.DecryptBook -> request.book.title
-            is CryptoRequest.DeleteEncryptedBook -> request.book.title
         }
         viewModelScope.launch {
             _cryptoBusy.value = true
             _cryptoError.value = null
-            val result = when (request) {
-                is CryptoRequest.Encrypt -> library.encryptShelf(request.shelf.id, password)
-                is CryptoRequest.Unlock -> library.unlockShelf(request.shelf.id, password)
-                is CryptoRequest.Decrypt -> library.decryptShelf(request.shelf.id, password)
-                is CryptoRequest.EncryptBook -> library.encryptBook(request.book.id, password)
+            val result: ShelfCryptoResult = when (request) {
+                is CryptoRequest.SetPassword -> {
+                    val set = library.setShelfPassword(request.shelf.id, password)
+                    if (set is ShelfCryptoResult.PasswordSet) {
+                        when {
+                            request.thenEncryptShelf -> library.encryptShelf(request.shelf.id)
+                            request.thenEncryptBookId != null -> library.encryptBook(request.thenEncryptBookId)
+                            else -> set
+                        }
+                    } else {
+                        set
+                    }
+                }
+
+                is CryptoRequest.UnlockShelf -> library.unlockShelf(request.shelf.id, password)
                 is CryptoRequest.UnlockBook -> library.unlockBook(request.book.id, password)
+                is CryptoRequest.DecryptShelf -> library.decryptShelf(request.shelf.id, password)
                 is CryptoRequest.DecryptBook -> library.decryptBook(request.book.id, password)
-                is CryptoRequest.DeleteEncryptedBook -> null
             }
             _cryptoBusy.value = false
-            if (result == null) return@launch
-            when (result) {
-                is ShelfCryptoResult.Encrypted -> {
-                    _pendingCrypto.value = null
-                    _message.value = when {
-                        result.failed.isEmpty() && result.count == 1 ->
-                            "已加密「$targetName」（原文件已替换为密文）"
-
-                        result.failed.isEmpty() ->
-                            "已加密「$targetName」，共 ${result.count} 本（原文件已替换为密文）"
-
-                        result.count == 0 -> "加密失败：「${result.failed.first()}」"
-                        else ->
-                            "已加密 ${result.count} 本，${result.failed.size} 本失败：" +
-                                "「${result.failed.first()}」"
-                    }
-                }
-
-                is ShelfCryptoResult.Unlocked -> {
-                    _pendingCrypto.value = null
-                    _message.value = if (request is CryptoRequest.Unlock) {
-                        "已解锁「$targetName」，共 ${result.count} 本"
-                    } else {
-                        "已解锁「$targetName」"
-                    }
-                }
-
-                is ShelfCryptoResult.Decrypted -> {
-                    _pendingCrypto.value = null
-                    _message.value = when {
-                        result.failed.isEmpty() && result.count == 1 ->
-                            "已解除加密「$targetName」"
-
-                        result.failed.isEmpty() ->
-                            "已解除加密「$targetName」，还原 ${result.count} 本"
-
-                        result.count == 0 -> "解除加密失败：「${result.failed.first()}」"
-                        else ->
-                            "已还原 ${result.count} 本，仍有 ${result.failed.size} 本未还原" +
-                                "（分组保持加密）：「${result.failed.first()}」"
-                    }
-                }
-
-                is ShelfCryptoResult.Failed -> {
-                    // 失败时不清请求 —— 对话框留在原地显示错误，改完密码可以重试
-                    _cryptoError.value = result.message
-                }
-            }
+            reportCryptoResult(result, targetName, "加密")
         }
     }
 
@@ -328,37 +318,16 @@ class BookshelfViewModel(
         }
     }
 
-    /** 手动锁定已加密且已解锁的分组：清掉内存密钥，列表回到不可见状态。 */
-    fun lockShelf(shelfId: Long, shelfName: String) {
-        viewModelScope.launch {
-            library.lockShelf(shelfId)
-            _message.value = "已锁定「$shelfName」"
-        }
-    }
-
-    /** 锁定单本加密的书：清掉这本书在内存里的密钥，其它书不受影响。 */
-    fun lockBook(book: BookEntity) {
-        viewModelScope.launch {
-            library.lockBook(book.id)
-            _message.value = "已锁定「${book.title}」"
-        }
-    }
-
     /**
      * 从书架移除一本书。
      *
      * @param deleteFile 是否连手机里的原始文件一起删。删文件需要目录的写权限，
      *   缺权限时把请求挂到 [pendingPermission] 上由 UI 引导补授权。
-     *   加密书的文件是密文，删除前要求输入密码验证（不解锁、不改加密状态）。
+     *   加密书的「原始文件」是隐藏密文，删除不需要解密。
      */
     fun removeBook(book: BookEntity, deleteFile: Boolean = false) {
         viewModelScope.launch {
             if (deleteFile) {
-                if (book.encrypted) {
-                    _cryptoError.value = null
-                    _pendingCrypto.value = CryptoRequest.DeleteEncryptedBook(book)
-                    return@launch
-                }
                 deleteFileAndRecord(book)
                 return@launch
             }

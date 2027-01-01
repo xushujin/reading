@@ -54,15 +54,21 @@ interface LibraryDao {
     /** 写入分组的加密锁信息；解除加密时传 encrypted = false、密钥字段全 null。 */
     @Query(
         "UPDATE shelves SET encrypted = :encrypted, salt = :salt, " +
-            "wrappedKey = :wrappedKey, iterations = :iterations WHERE id = :id"
+            "wrappedKey = :wrappedKey, deviceWrappedKey = :deviceWrappedKey, " +
+            "iterations = :iterations WHERE id = :id"
     )
     suspend fun updateShelfLock(
         id: Long,
         encrypted: Boolean,
         salt: String?,
         wrappedKey: String?,
+        deviceWrappedKey: String?,
         iterations: Int,
     )
+
+    /** 只改「列表是否已加密」标志，不动密钥字段（避免覆盖自愈后的 deviceWrappedKey）。 */
+    @Query("UPDATE shelves SET encrypted = :encrypted WHERE id = :id")
+    suspend fun setShelfEncrypted(id: Long, encrypted: Boolean)
 
     /**
      * 某个书架下全部加密书籍（分组密文与单本密文都在内）——

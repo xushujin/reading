@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ShelfEntity::class, BookEntity::class, ClipEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class QingYueDatabase : RoomDatabase() {
@@ -76,13 +76,25 @@ abstract class QingYueDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 → v5：加密免密改造。
+         *
+         * 新增 `deviceWrappedKey`（同一把文件密钥被 Android Keystore 包裹的副本），
+         * 加密时免密取用，只有解密才需要密码。
+         */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shelves ADD COLUMN deviceWrappedKey TEXT")
+            }
+        }
+
         fun create(context: Context): QingYueDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 QingYueDatabase::class.java,
                 "qingyue.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

@@ -55,13 +55,10 @@ import kotlin.math.absoluteValue
 
 /**
  * 单本加密的菜单动作。由调用方按书的状态构造：
- * 未加密的书给 encrypt；单本密文按锁定态给 unlock 或 lock，外加 decrypt；
- * 分组密文的书传 null（跟随分组的锁，没有单本操作）。
+ * 未加密的书给 encrypt（免密加密），已加密的书给 decrypt（输密码还原明文）。
  */
 internal data class BookCryptoMenu(
     val encrypt: (() -> Unit)? = null,
-    val unlock: (() -> Unit)? = null,
-    val lock: (() -> Unit)? = null,
     val decrypt: (() -> Unit)? = null,
 )
 
@@ -78,8 +75,8 @@ internal fun BookRow(
     onToggleFavorite: () -> Unit,
     /** 参数为 true 表示用户点的是「删除本地文件」，弹窗里的开关默认打开。 */
     onRequestRemove: ((deleteFile: Boolean) -> Unit)? = null,
-    /** 单本加密且未解锁：标题旁显示锁标。 */
-    bookLocked: Boolean = false,
+    /** 这本书是否被加密（标题旁显示 🔒，直观看到加密状态）。 */
+    bookEncrypted: Boolean = false,
     /** 单本加密的菜单动作；null 时不显示这些项。 */
     cryptoMenu: BookCryptoMenu? = null,
 ) {
@@ -114,11 +111,11 @@ internal fun BookRow(
                         lineHeight = 20.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    if (bookLocked) {
+                    if (bookEncrypted) {
                         Spacer(Modifier.width(5.dp))
                         Icon(
                             imageVector = Icons.Rounded.Lock,
-                            contentDescription = "已加密锁定",
+                            contentDescription = "已加密",
                             tint = palette.accent,
                             modifier = Modifier.size(14.dp),
                         )
@@ -166,25 +163,7 @@ internal fun BookRow(
                         cryptoMenu?.let { menu ->
                             menu.encrypt?.let { action ->
                                 DropdownMenuItem(
-                                    text = { Text("加密此书…") },
-                                    onClick = {
-                                        menuOpen = false
-                                        action()
-                                    },
-                                )
-                            }
-                            menu.unlock?.let { action ->
-                                DropdownMenuItem(
-                                    text = { Text("解锁此书…") },
-                                    onClick = {
-                                        menuOpen = false
-                                        action()
-                                    },
-                                )
-                            }
-                            menu.lock?.let { action ->
-                                DropdownMenuItem(
-                                    text = { Text("锁定") },
+                                    text = { Text("加密此书") },
                                     onClick = {
                                         menuOpen = false
                                         action()

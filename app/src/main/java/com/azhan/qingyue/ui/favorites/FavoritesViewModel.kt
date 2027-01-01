@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
-import com.azhan.qingyue.data.local.ShelfEntity
 import com.azhan.qingyue.data.repo.LibraryRepository
 import com.azhan.qingyue.data.repo.ShelfCryptoResult
 import com.azhan.qingyue.ui.bookshelf.CryptoRequest
@@ -12,7 +11,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -36,24 +34,9 @@ class FavoritesViewModel(
     val clips: StateFlow<List<ClipEntity>> = library.observeClips()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /**
-     * 收藏的电子书。与首页「收藏」分组同源，只是这里全列出来。
-     *
-     * 锁定分组里收藏的书在这里同样隐藏 —— 收藏页不该成为绕过加密的旁门。
-     * 摘录不受影响：那是用户亲手抄下来的文字，本身就有独立价值。
-     */
-    val favoriteBooks: StateFlow<List<BookEntity>> =
-        combine(
-            library.observeFavorites(),
-            library.observeShelfLockStates(),
-            library.unlockedShelfIds,
-        ) { books: List<BookEntity>, shelves: List<ShelfEntity>, unlocked: Set<Long> ->
-            val locked = shelves.asSequence()
-                .filter { it.encrypted && it.id !in unlocked }
-                .map { it.id }
-                .toSet()
-            books.filter { it.shelfId !in locked }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** 收藏的电子书。加密的书仍显示（带 🔒），点击时解密阅读。 */
+    val favoriteBooks: StateFlow<List<BookEntity>> = library.observeFavorites()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _tab = MutableStateFlow(FavoriteTab.CLIPS)
     val tab: StateFlow<FavoriteTab> = _tab.asStateFlow()
@@ -61,9 +44,8 @@ class FavoritesViewModel(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    // ---------- 单本加密书的解锁（收藏页不做加密操作，只负责解锁阅读） ----------
+    // ---------- 加密书的解锁（收藏页不做加密操作，只负责解锁阅读） ----------
 
-    /** 非空时弹密码框。 */
     private val _pendingCrypto = MutableStateFlow<CryptoRequest?>(null)
     val pendingCrypto: StateFlow<CryptoRequest?> = _pendingCrypto.asStateFlow()
 
@@ -73,10 +55,7 @@ class FavoritesViewModel(
     private val _cryptoBusy = MutableStateFlow(false)
     val cryptoBusy: StateFlow<Boolean> = _cryptoBusy.asStateFlow()
 
-    /** 单本加密且已解锁的书 id。 */
-    val unlockedBooks: StateFlow<Set<Long>> = library.unlockedBookIds
-
-    /** 已解锁列表 id —— 列表解锁后组内密文书全部可读。 */
+    /** 已用密码解开过文件密钥的分组 id —— 会话内阅读加密书免重复输密码。 */
     val unlockedShelves: StateFlow<Set<Long>> = library.unlockedShelfIds
 
     fun openUnlockBook(book: BookEntity) {
@@ -94,6 +73,7 @@ class FavoritesViewModel(
         val request = _pendingCrypto.value ?: return
         if (_cryptoBusy.value) return
         if (request !is CryptoRequest.UnlockBook) return
+        val bookTitle = request.book.title
         viewModelScope.launch {
             _cryptoBusy.value = true
             _cryptoError.value = null
@@ -102,7 +82,7 @@ class FavoritesViewModel(
             when (result) {
                 is ShelfCryptoResult.Unlocked -> {
                     _pendingCrypto.value = null
-                    _message.value = "已解锁「${request.book.title}」"
+                    _message.value = "已解锁「$bookTitle」"
                 }
 
                 is ShelfCryptoResult.Failed -> _cryptoError.value = result.message

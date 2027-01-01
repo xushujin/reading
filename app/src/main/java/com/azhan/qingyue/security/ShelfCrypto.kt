@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
  * 分组加密用到的密码学原语。与「轻响」的播放列表加密同一套设计：
  *
  * - 每个加密分组生成一把随机 256-bit 文件密钥 fileKey（AES-256-GCM 加密书籍文件）；
- * - 用户密码通过 PBKDF2-HMAC-SHA256 派生 KEK，只用来**包裹** fileKey；
+ * - 用户密码经 PBKDF2 派生 KEK，只用来**包裹** fileKey；
  *   改密码只需重新包裹，不用重写已加密的大文件；
  * - 密钥只存「被密码包裹过」的副本（Base64(IV + 密文)），密码本身不落盘、也无法找回；
  * - 书籍密文文件格式：magic(8 字节 "QYENC001") + 12 字节随机 IV + AES-GCM 密文（含 128-bit tag）。
