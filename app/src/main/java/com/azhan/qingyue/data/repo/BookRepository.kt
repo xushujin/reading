@@ -76,11 +76,16 @@ class BookRepository(
             }
 
             val cipherBytes = readBytes(Uri.parse(book.documentUri), book.fileName)
-            // 加密书按需解密：密文只在分组解锁（内存会话里有密钥）时才能打开。
+            // 加密书按需解密：密文只在内存会话里有对应密钥时才能打开。
             // 解出的明文只存在于内存解析链路里，磁盘上的密文原样保留。
+            // 两种密文走各自的会话：单本密文（salt 非空）用书密钥，分组密文用分组密钥 ——
+            // 拿错密钥解 GCM 密文必然失败，所以要按类型选对。
             val bytes = if (book.encrypted) {
-                val key = CryptoSession.key(book.shelfId)
-                    ?: error("这个分组已锁定，解锁后才能阅读")
+                val key = if (book.salt != null) {
+                    CryptoSession.bookKey(book.id)
+                } else {
+                    CryptoSession.shelfKey(book.shelfId)
+                } ?: error("这本书已锁定，输入密码解锁后才能阅读")
                 ShelfCrypto.openFile(cipherBytes, key)
                     ?: error("加密文件无法解密（密钥不匹配或文件已损坏）")
             } else {

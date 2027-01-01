@@ -57,10 +57,11 @@ abstract class QingYueDatabase : RoomDatabase() {
         }
 
         /**
-         * v3 → v4：分组加密。
+         * v3 → v4：分组加密 + 单本加密。
          *
-         * shelves 加 `encrypted` / `salt` / `wrappedKey` / `iterations`（锁信息），
-         * books 加 `encrypted`（单本文件是否已是密文）。
+         * shelves 加 `encrypted` / `salt` / `wrappedKey` / `iterations`（分组锁信息），
+         * books 加 `encrypted`（文件是否密文）与 `salt` / `wrappedKey` / `iterations`
+         * （单本加密的锁信息，salt 为 null 表示密文归分组锁管）。
          * NOT NULL 列必须带 DEFAULT，且与实体上的 `@ColumnInfo(defaultValue)` 一致，
          * 否则 Room 校验迁移时抛 IllegalStateException。
          */
@@ -71,6 +72,9 @@ abstract class QingYueDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE shelves ADD COLUMN wrappedKey TEXT")
                 db.execSQL("ALTER TABLE shelves ADD COLUMN iterations INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE books ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE books ADD COLUMN salt TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN wrappedKey TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN iterations INTEGER NOT NULL DEFAULT 0")
             }
         }
 

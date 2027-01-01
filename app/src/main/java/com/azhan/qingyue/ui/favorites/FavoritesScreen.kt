@@ -47,6 +47,7 @@ import com.azhan.qingyue.AppContainer
 import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
 import com.azhan.qingyue.ui.bookshelf.BookRow
+import com.azhan.qingyue.ui.bookshelf.CryptoPasswordDialog
 import com.azhan.qingyue.ui.neu.NeuDialog
 import com.azhan.qingyue.ui.neu.NeuSnackbarHost
 import com.azhan.qingyue.ui.neu.NeuSurface
@@ -76,6 +77,10 @@ fun FavoritesScreen(
     val books by viewModel.favoriteBooks.collectAsState()
     val tab by viewModel.tab.collectAsState()
     val message by viewModel.message.collectAsState()
+    val unlockedBooks by viewModel.unlockedBooks.collectAsState()
+    val pendingCrypto by viewModel.pendingCrypto.collectAsState()
+    val cryptoError by viewModel.cryptoError.collectAsState()
+    val cryptoBusy by viewModel.cryptoBusy.collectAsState()
 
     val snackbarHost = remember { SnackbarHostState() }
 
@@ -87,6 +92,15 @@ fun FavoritesScreen(
     var pendingClipDelete by remember { mutableStateOf<ClipEntity?>(null) }
     val onToggleFavorite: (BookEntity) -> Unit = { book ->
         if (book.isFavorite) pendingUnfavorite = book else viewModel.toggleFavorite(book)
+    }
+
+    // 单本加密且未解锁的书：点击弹解锁，不直接进阅读页
+    val openBook: (BookEntity) -> Unit = { book ->
+        if (book.encrypted && book.salt != null && book.id !in unlockedBooks) {
+            viewModel.openUnlockBook(book)
+        } else {
+            onOpenBook(book.id)
+        }
     }
 
     LaunchedEffect(message) {
@@ -158,7 +172,7 @@ fun FavoritesScreen(
                             items(books, key = { "fav-${it.id}" }) { book ->
                                 BookRow(
                                     book = book,
-                                    onClick = { onOpenBook(book.id) },
+                                    onClick = { openBook(book) },
                                     onToggleFavorite = { onToggleFavorite(book) },
                                 )
                             }
@@ -196,6 +210,17 @@ fun FavoritesScreen(
                 viewModel.removeClip(clip)
             },
             onDismiss = { pendingClipDelete = null },
+        )
+    }
+
+    // 单本加密书的解锁密码框（收藏页只有解锁，没有加密操作）
+    pendingCrypto?.let { request ->
+        CryptoPasswordDialog(
+            request = request,
+            busy = cryptoBusy,
+            error = cryptoError,
+            onDismiss = viewModel::dismissCrypto,
+            onSubmit = viewModel::submitCryptoPassword,
         )
     }
 }

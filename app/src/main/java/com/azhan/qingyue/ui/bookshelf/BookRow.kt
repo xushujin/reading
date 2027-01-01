@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -53,6 +54,18 @@ import kotlinx.coroutines.withContext
 import kotlin.math.absoluteValue
 
 /**
+ * 单本加密的菜单动作。由调用方按书的状态构造：
+ * 未加密的书给 encrypt；单本密文按锁定态给 unlock 或 lock，外加 decrypt；
+ * 分组密文的书传 null（跟随分组的锁，没有单本操作）。
+ */
+internal data class BookCryptoMenu(
+    val encrypt: (() -> Unit)? = null,
+    val unlock: (() -> Unit)? = null,
+    val lock: (() -> Unit)? = null,
+    val decrypt: (() -> Unit)? = null,
+)
+
+/**
  * 书籍行。
  *
  * 首页书架和收藏页共用 —— 两处各写一套的话，改了一边忘另一边，
@@ -65,6 +78,10 @@ internal fun BookRow(
     onToggleFavorite: () -> Unit,
     /** 参数为 true 表示用户点的是「删除本地文件」，弹窗里的开关默认打开。 */
     onRequestRemove: ((deleteFile: Boolean) -> Unit)? = null,
+    /** 单本加密且未解锁：标题旁显示锁标。 */
+    bookLocked: Boolean = false,
+    /** 单本加密的菜单动作；null 时不显示这些项。 */
+    cryptoMenu: BookCryptoMenu? = null,
 ) {
     val palette = LocalReaderPalette.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -86,15 +103,27 @@ internal fun BookRow(
             BookCover(book = book, modifier = Modifier.size(44.dp, 60.dp))
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = book.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 20.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = book.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (bookLocked) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "已加密锁定",
+                            tint = palette.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(5.dp))
                 Text(
                     text = buildMetaLine(book),
@@ -120,7 +149,7 @@ internal fun BookRow(
                 )
             }
             // 移除入口只在书架页提供；收藏页传 null，菜单就不出现。
-            if (onRequestRemove != null) {
+            if (onRequestRemove != null || cryptoMenu != null) {
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(
@@ -134,21 +163,61 @@ internal fun BookRow(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("从书架移除") },
-                            onClick = {
-                                menuOpen = false
-                                onRequestRemove(false)
-                            },
-                        )
-                        // 单独列一条：只写「从书架移除」的话，用户根本找不到删文件的入口
-                        DropdownMenuItem(
-                            text = { Text("删除本地文件…") },
-                            onClick = {
-                                menuOpen = false
-                                onRequestRemove(true)
-                            },
-                        )
+                        cryptoMenu?.let { menu ->
+                            menu.encrypt?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("加密此书…") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                            menu.unlock?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("解锁此书…") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                            menu.lock?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("锁定") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                            menu.decrypt?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("解除加密…") },
+                                    onClick = {
+                                        menuOpen = false
+                                        action()
+                                    },
+                                )
+                            }
+                        }
+                        if (onRequestRemove != null) {
+                            DropdownMenuItem(
+                                text = { Text("从书架移除") },
+                                onClick = {
+                                    menuOpen = false
+                                    onRequestRemove(false)
+                                },
+                            )
+                            // 单独列一条：只写「从书架移除」的话，用户根本找不到删文件的入口
+                            DropdownMenuItem(
+                                text = { Text("删除本地文件…") },
+                                onClick = {
+                                    menuOpen = false
+                                    onRequestRemove(true)
+                                },
+                            )
+                        }
                     }
                 }
             }

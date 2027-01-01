@@ -6,6 +6,8 @@ import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
 import com.azhan.qingyue.data.local.ShelfEntity
 import com.azhan.qingyue.data.repo.LibraryRepository
+import com.azhan.qingyue.data.repo.ShelfCryptoResult
+import com.azhan.qingyue.ui.bookshelf.CryptoRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +60,53 @@ class FavoritesViewModel(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    // ---------- 单本加密书的解锁（收藏页不做加密操作，只负责解锁阅读） ----------
+
+    /** 非空时弹密码框。 */
+    private val _pendingCrypto = MutableStateFlow<CryptoRequest?>(null)
+    val pendingCrypto: StateFlow<CryptoRequest?> = _pendingCrypto.asStateFlow()
+
+    private val _cryptoError = MutableStateFlow<String?>(null)
+    val cryptoError: StateFlow<String?> = _cryptoError.asStateFlow()
+
+    private val _cryptoBusy = MutableStateFlow(false)
+    val cryptoBusy: StateFlow<Boolean> = _cryptoBusy.asStateFlow()
+
+    /** 单本加密且已解锁的书 id。 */
+    val unlockedBooks: StateFlow<Set<Long>> = library.unlockedBookIds
+
+    fun openUnlockBook(book: BookEntity) {
+        _cryptoError.value = null
+        _pendingCrypto.value = CryptoRequest.UnlockBook(book)
+    }
+
+    fun dismissCrypto() {
+        if (_cryptoBusy.value) return
+        _pendingCrypto.value = null
+        _cryptoError.value = null
+    }
+
+    fun submitCryptoPassword(password: String) {
+        val request = _pendingCrypto.value ?: return
+        if (_cryptoBusy.value) return
+        if (request !is CryptoRequest.UnlockBook) return
+        viewModelScope.launch {
+            _cryptoBusy.value = true
+            _cryptoError.value = null
+            val result = library.unlockBook(request.book.id, password)
+            _cryptoBusy.value = false
+            when (result) {
+                is ShelfCryptoResult.Unlocked -> {
+                    _pendingCrypto.value = null
+                    _message.value = "已解锁「${request.book.title}」"
+                }
+
+                is ShelfCryptoResult.Failed -> _cryptoError.value = result.message
+                else -> Unit
+            }
+        }
+    }
 
     fun selectTab(value: FavoriteTab) {
         _tab.value = value

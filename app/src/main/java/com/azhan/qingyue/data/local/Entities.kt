@@ -88,11 +88,22 @@ data class BookEntity(
     val isFavorite: Boolean = false,
     /**
      * 这本书的文件是否已被加密成隐藏密文文件（`.<uuid>.qyenc`）。
-     * 加密书只有在其分组处于解锁状态（[com.azhan.qingyue.security.CryptoSession] 里有密钥）
-     * 时才能加载阅读。
+     *
+     * 密文分两种，由 [salt] 是否为空区分：
+     * - `salt == null`：随**分组加密**生成的密文，用分组的密码解锁；
+     * - `salt != null`：**单本加密**的密文，这本书有自己的密码
+     *   （[salt] / [wrappedKey] / [iterations] 存在书自己的记录里），
+     *   解锁、锁定、删除都只与它自己有关，不影响整个分组。
      */
     @ColumnInfo(defaultValue = "0")
     val encrypted: Boolean = false,
+    /** 单本加密的 16 字节随机盐（Base64）。为 null 表示密文归分组锁管。 */
+    val salt: String? = null,
+    /** 单本加密的被密码包裹的文件密钥（Base64(IV + AES-GCM 密文)）。密码不落盘。 */
+    val wrappedKey: String? = null,
+    /** 单本加密的 PBKDF2 迭代次数。 */
+    @ColumnInfo(defaultValue = "0")
+    val iterations: Int = 0,
 )
 
 /** 书架分组查询结果。 */

@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
@@ -66,8 +65,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,6 +133,32 @@ fun BookshelfScreen(
     val cryptoBusy by viewModel.cryptoBusy.collectAsState()
     val cryptoProgress by viewModel.cryptoProgress.collectAsState()
     val unlockedShelves by viewModel.unlockedShelves.collectAsState()
+    val unlockedBooks by viewModel.unlockedBooks.collectAsState()
+
+    // 单本加密且未解锁的书：点击不进阅读页，直接弹解锁。分组密文的书
+    // 跟随分组的锁（列表本身就不可见），不需要在这里拦。
+    val openBook: (BookEntity) -> Unit = { book ->
+        if (book.encrypted && book.salt != null && book.id !in unlockedBooks) {
+            viewModel.openUnlockBook(book)
+        } else {
+            onOpenBook(book.id)
+        }
+    }
+
+    /** 按书的状态构造单本加密菜单：未加密给加密入口，单本密文按锁定态给解锁/锁定。 */
+    fun bookCryptoMenu(book: BookEntity): BookCryptoMenu? = when {
+        !book.encrypted -> BookCryptoMenu(encrypt = { viewModel.openEncryptBook(book) })
+        book.salt != null -> {
+            val locked = book.id !in unlockedBooks
+            BookCryptoMenu(
+                unlock = if (locked) ({ viewModel.openUnlockBook(book) }) else null,
+                lock = if (!locked) ({ viewModel.lockBook(book) }) else null,
+                decrypt = { viewModel.openDecryptBook(book) },
+            )
+        }
+
+        else -> null
+    }
 
     // 老书架只持久化过读权限，删文件会失败。这里让用户重新选一次同一个目录来补授权，
     // 选完直接把待删的那本书接着删掉，不用用户再走一遍菜单。
@@ -201,12 +224,15 @@ fun BookshelfScreen(
                             items(searchResults, key = { "search-${it.id}" }) { book ->
                                 BookRow(
                                     book = book,
-                                    onClick = { onOpenBook(book.id) },
+                                    onClick = { openBook(book) },
                                     onToggleFavorite = { onToggleFavorite(book) },
                                     onRequestRemove = { deleteFile ->
                                         deleteFileChecked = deleteFile
                                         pendingBookRemoval = book
                                     },
+                                    bookLocked = book.encrypted && book.salt != null &&
+                                        book.id !in unlockedBooks,
+                                    cryptoMenu = bookCryptoMenu(book),
                                 )
                             }
                         }
@@ -216,7 +242,7 @@ fun BookshelfScreen(
                             item(key = "recent-row") {
                                 RecentRow(
                                     books = recent,
-                                    onOpenBook = onOpenBook,
+                                    onOpenBook = openBook,
                                     onToggleFavorite = onToggleFavorite,
                                 )
                             }
@@ -250,12 +276,15 @@ fun BookshelfScreen(
                                 items(shelf.books, key = { "book-${it.id}" }) { book ->
                                     BookRow(
                                         book = book,
-                                        onClick = { onOpenBook(book.id) },
+                                        onClick = { openBook(book) },
                                         onToggleFavorite = { onToggleFavorite(book) },
                                         onRequestRemove = { deleteFile ->
                                             deleteFileChecked = deleteFile
                                             pendingBookRemoval = book
                                         },
+                                        bookLocked = book.encrypted && book.salt != null &&
+                                            book.id !in unlockedBooks,
+                                        cryptoMenu = bookCryptoMenu(book),
                                     )
                                 }
                             }
@@ -697,7 +726,7 @@ private fun GroupHeader(
 @Composable
 private fun RecentRow(
     books: List<BookEntity>,
-    onOpenBook: (Long) -> Unit,
+    onOpenBook: (BookEntity) -> Unit,
     onToggleFavorite: (BookEntity) -> Unit,
 ) {
     val palette = LocalReaderPalette.current
@@ -711,7 +740,7 @@ private fun RecentRow(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 14.dp,
                     elevation = 6.dp,
-                    onClick = { onOpenBook(book.id) },
+                    onClick = { onOpenBook(book) },
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -874,108 +903,3 @@ private fun BusyOverlay(label: String? = null) {
     }
 }
 
-/**
- * 分组加密的密码对话框：加密（设密码 + 确认）、解锁、解除加密三种请求共用。
- *
- * 校验失败时对话框留在原地显示错误 —— 确认按钮只是回调，关不关由调用方决定。
- */
-@Composable
-private fun CryptoPasswordDialog(
-    request: CryptoRequest,
-    busy: Boolean,
-    error: String?,
-    onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit,
-) {
-    var password by remember(request) { mutableStateOf("") }
-    var confirm by remember(request) { mutableStateOf("") }
-    var localError by remember(request) { mutableStateOf<String?>(null) }
-
-    val isEncrypt = request is CryptoRequest.Encrypt
-    val title = when (request) {
-        is CryptoRequest.Encrypt -> "加密「${request.shelf.name}」"
-        is CryptoRequest.Unlock -> "解锁「${request.shelf.name}」"
-        is CryptoRequest.Decrypt -> "解除加密「${request.shelf.name}」"
-    }
-    val desc = when (request) {
-        is CryptoRequest.Encrypt ->
-            "目录里的电子书会被 AES-256 加密成隐藏的密文文件，原文件删除；" +
-                "解锁前书目不可见。\n\n密码不保存、无法找回 —— 忘记密码将无法恢复这些书。"
-        is CryptoRequest.Unlock ->
-            "输入密码后才能看到这个分组的书目并阅读。"
-        is CryptoRequest.Decrypt ->
-            "解除加密会把密文还原成原来的明文文件并删除密文。\n\n需要输入当前密码确认。"
-    }
-    val shownError = localError ?: error
-    val message = if (shownError.isNullOrBlank()) desc else "$desc\n\n$shownError"
-
-    NeuDialog(
-        title = title,
-        message = message,
-        confirmLabel = if (busy) "处理中…" else when (request) {
-            is CryptoRequest.Encrypt -> "开始加密"
-            is CryptoRequest.Unlock -> "解锁"
-            is CryptoRequest.Decrypt -> "解除加密"
-        },
-        onConfirm = {
-            when {
-                isEncrypt && password.length < 4 -> localError = "密码至少需要 4 位"
-                isEncrypt && password != confirm -> localError = "两次输入的密码不一致"
-                password.isEmpty() -> localError = "请输入密码"
-                else -> onSubmit(password)
-            }
-        },
-        onDismiss = onDismiss,
-        extra = {
-            Column {
-                NeuPasswordField(
-                    value = password,
-                    onValueChange = { password = it; localError = null },
-                    hint = if (isEncrypt) "设置密码（至少 4 位）" else "密码",
-                    enabled = !busy,
-                )
-                if (isEncrypt) {
-                    Spacer(Modifier.height(10.dp))
-                    NeuPasswordField(
-                        value = confirm,
-                        onValueChange = { confirm = it; localError = null },
-                        hint = "再输入一次密码",
-                        enabled = !busy,
-                    )
-                }
-            }
-        },
-    )
-}
-
-/** 密码输入框：拟态材质 + 密文显示。 */
-@Composable
-private fun NeuPasswordField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    hint: String,
-    enabled: Boolean = true,
-) {
-    val palette = LocalReaderPalette.current
-    NeuSurface(cornerRadius = 12.dp, elevation = 3.dp) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = TextStyle(fontSize = 14.sp, color = palette.textPrimary),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            cursorBrush = SolidColor(palette.accent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            decorationBox = { inner ->
-                if (value.isEmpty()) {
-                    Text(hint, fontSize = 14.sp, color = palette.textSecondary)
-                }
-                inner()
-            },
-        )
-    }
-}
