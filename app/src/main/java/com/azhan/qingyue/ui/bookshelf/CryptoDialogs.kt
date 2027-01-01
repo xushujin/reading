@@ -35,26 +35,28 @@ import com.azhan.qingyue.ui.theme.LocalReaderPalette
 sealed interface CryptoRequest {
     // ---------- 分组级 ----------
 
-    data class Encrypt(val shelf: ShelfEntity) : CryptoRequest
+    /** 加密整个列表。setup = true 表示分组还没有锁定密码，先设置它。 */
+    data class Encrypt(val shelf: ShelfEntity, val setup: Boolean) : CryptoRequest
     data class Unlock(val shelf: ShelfEntity) : CryptoRequest
     data class Decrypt(val shelf: ShelfEntity) : CryptoRequest
 
-    // ---------- 书籍级（单本加密的书有自己的密码） ----------
+    // ---------- 书籍级（用分组锁定密码加密 / 解锁 / 删除这一本） ----------
 
-    data class EncryptBook(val book: BookEntity) : CryptoRequest
+    /** 加密一本书。setup = true 表示分组还没有锁定密码，先设置它。 */
+    data class EncryptBook(val book: BookEntity, val setup: Boolean) : CryptoRequest
     data class UnlockBook(val book: BookEntity) : CryptoRequest
     data class DecryptBook(val book: BookEntity) : CryptoRequest
 
     /**
      * 删除加密书的密文文件前的密码验证：不解锁、不改动任何加密状态，
-     * 只确认你知道密码 —— 密文一旦删除，有密码也无法恢复。
+     * 只确认你知道分组锁定密码 —— 密文一旦删除，有密码也无法恢复。
      */
     data class DeleteEncryptedBook(val book: BookEntity) : CryptoRequest
 }
 
 /** 需要设置新密码（出现「再输入一次」确认框）的请求。 */
 private val CryptoRequest.needsConfirm: Boolean
-    get() = this is CryptoRequest.Encrypt || this is CryptoRequest.EncryptBook
+    get() = (this is CryptoRequest.Encrypt || this is CryptoRequest.EncryptBook) && setup
 
 /**
  * 分组 / 单本加密的密码对话框：加密（设密码 + 确认）、解锁、解除加密、
@@ -74,34 +76,49 @@ internal fun CryptoPasswordDialog(
 
     val isSetPassword = request.needsConfirm
     val title = when (request) {
-        is CryptoRequest.Encrypt -> "加密「${request.shelf.name}」"
+        is CryptoRequest.Encrypt ->
+            if (request.setup) "设置「${request.shelf.name}」的锁定密码并加密" else "加密「${request.shelf.name}」"
         is CryptoRequest.Unlock -> "解锁「${request.shelf.name}」"
         is CryptoRequest.Decrypt -> "解除加密「${request.shelf.name}」"
-        is CryptoRequest.EncryptBook -> "加密「${request.book.title}」"
+        is CryptoRequest.EncryptBook ->
+            if (request.setup) "设置分组锁定密码，加密「${request.book.title}」" else "加密「${request.book.title}」"
         is CryptoRequest.UnlockBook -> "解锁「${request.book.title}」"
         is CryptoRequest.DecryptBook -> "解除加密「${request.book.title}」"
         is CryptoRequest.DeleteEncryptedBook -> "删除「${request.book.title}」"
     }
     val desc = when (request) {
         is CryptoRequest.Encrypt ->
-            "目录里的电子书会被 AES-256 加密成隐藏的密文文件，原文件删除；" +
-                "解锁前书目不可见。\n\n密码不保存、无法找回 —— 忘记密码将无法恢复这些书。"
+            if (request.setup) {
+                "先给这个分组设置**锁定密码**（之后加密列表或单本书都用它）。" +
+                    "然后组内未加密的书会被 AES-256 加密成隐藏的密文文件，原文件删除，" +
+                    "解锁前书目不可见。\n\n密码不保存、无法找回 —— 忘记密码将无法恢复这些书。"
+            } else {
+                "输入分组锁定密码，组内未加密的书会被 AES-256 加密成隐藏的密文文件，" +
+                    "原文件删除；解锁前书目不可见。\n\n密码不保存、无法找回 —— 忘记密码将无法恢复这些书。"
+            }
         is CryptoRequest.Unlock ->
-            "输入密码后才能看到这个分组的书目并阅读。"
+            "输入分组锁定密码后才能看到这个分组的书目并阅读。"
         is CryptoRequest.Decrypt ->
-            "解除加密会把密文还原成原来的明文文件并删除密文。\n\n需要输入当前密码确认。"
+            "解除加密会把组内的密文还原成明文文件并删除密文。锁定密码会保留，" +
+                "之后还可以继续加密。\n\n需要输入当前密码确认。"
         is CryptoRequest.EncryptBook ->
-            "这本书会被 AES-256 加密成隐藏的密文文件，原文件删除；解锁前无法阅读，" +
-                "列表里仍显示这本书（带锁标记）。其它书不受影响。\n\n" +
-                "密码不保存、无法找回 —— 忘记密码将无法恢复这本书。"
+            if (request.setup) {
+                "这个分组还没有锁定密码，先设置一个（之后加密列表或其它书都用它）。" +
+                    "然后这本书会被 AES-256 加密成隐藏的密文文件，原文件删除；解锁前无法阅读，" +
+                    "列表里仍显示这本书（带锁标记）。其它书不受影响。\n\n" +
+                    "密码不保存、无法找回 —— 忘记密码将无法恢复这本书。"
+            } else {
+                "输入分组锁定密码，这本书会被加密成隐藏的密文文件，原文件删除；" +
+                    "解锁前无法阅读，列表里仍显示这本书（带锁标记）。其它书不受影响。"
+            }
         is CryptoRequest.UnlockBook ->
-            "输入这本书的密码后才能阅读。"
+            "输入分组锁定密码解锁这本书。"
         is CryptoRequest.DecryptBook ->
             "解除加密会把这本书的密文还原成明文文件并删除密文。\n\n" +
-                "需要输入这本书的密码确认。"
+                "需要输入分组锁定密码确认。"
         is CryptoRequest.DeleteEncryptedBook ->
             "这个文件是密文，删除后将永久无法恢复 —— 即使有密码也找不回内容。\n\n" +
-                "输入密码确认你知道它，然后会删除文件。其它书与加密状态都不受影响。"
+                "输入分组锁定密码确认你知道它，然后会删除文件。其它书与加密状态都不受影响。"
     }
     val shownError = localError ?: error
     val message = if (shownError.isNullOrBlank()) desc else "$desc\n\n$shownError"
@@ -110,10 +127,10 @@ internal fun CryptoPasswordDialog(
         title = title,
         message = message,
         confirmLabel = if (busy) "处理中…" else when (request) {
-            is CryptoRequest.Encrypt -> "开始加密"
+            is CryptoRequest.Encrypt -> if (request.setup) "设置密码并加密" else "开始加密"
             is CryptoRequest.Unlock -> "解锁"
             is CryptoRequest.Decrypt -> "解除加密"
-            is CryptoRequest.EncryptBook -> "开始加密"
+            is CryptoRequest.EncryptBook -> if (request.setup) "设置密码并加密" else "开始加密"
             is CryptoRequest.UnlockBook -> "解锁"
             is CryptoRequest.DecryptBook -> "解除加密"
             is CryptoRequest.DeleteEncryptedBook -> "验证并删除"
@@ -133,7 +150,7 @@ internal fun CryptoPasswordDialog(
                 NeuPasswordField(
                     value = password,
                     onValueChange = { password = it; localError = null },
-                    hint = if (isSetPassword) "设置密码（至少 4 位）" else "密码",
+                    hint = if (isSetPassword) "设置密码（至少 4 位）" else "分组锁定密码",
                     enabled = !busy,
                 )
                 if (isSetPassword) {

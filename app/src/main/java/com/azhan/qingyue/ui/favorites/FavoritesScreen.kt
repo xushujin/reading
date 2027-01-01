@@ -78,6 +78,7 @@ fun FavoritesScreen(
     val tab by viewModel.tab.collectAsState()
     val message by viewModel.message.collectAsState()
     val unlockedBooks by viewModel.unlockedBooks.collectAsState()
+    val unlockedShelves by viewModel.unlockedShelves.collectAsState()
     val pendingCrypto by viewModel.pendingCrypto.collectAsState()
     val cryptoError by viewModel.cryptoError.collectAsState()
     val cryptoBusy by viewModel.cryptoBusy.collectAsState()
@@ -96,7 +97,7 @@ fun FavoritesScreen(
 
     // 单本加密且未解锁的书：点击弹解锁，不直接进阅读页
     val openBook: (BookEntity) -> Unit = { book ->
-        if (book.encrypted && book.salt != null && book.id !in unlockedBooks) {
+        if (book.encrypted && book.id !in unlockedBooks && book.shelfId !in unlockedShelves) {
             viewModel.openUnlockBook(book)
         } else {
             onOpenBook(book.id)
@@ -174,6 +175,8 @@ fun FavoritesScreen(
                                     book = book,
                                     onClick = { openBook(book) },
                                     onToggleFavorite = { onToggleFavorite(book) },
+                                    bookLocked = book.encrypted && book.id !in unlockedBooks &&
+                                        book.shelfId !in unlockedShelves,
                                 )
                             }
                         }

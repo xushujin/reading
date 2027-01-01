@@ -76,6 +76,9 @@ class FavoritesViewModel(
     /** 单本加密且已解锁的书 id。 */
     val unlockedBooks: StateFlow<Set<Long>> = library.unlockedBookIds
 
+    /** 已解锁列表 id —— 列表解锁后组内密文书全部可读。 */
+    val unlockedShelves: StateFlow<Set<Long>> = library.unlockedShelfIds
+
     fun openUnlockBook(book: BookEntity) {
         _cryptoError.value = null
         _pendingCrypto.value = CryptoRequest.UnlockBook(book)

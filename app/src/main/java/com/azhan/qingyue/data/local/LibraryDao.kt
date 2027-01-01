@@ -65,13 +65,13 @@ interface LibraryDao {
     )
 
     /**
-     * 某个书架下**随分组加密**的书籍（salt 为 null）—— 解除分组加密时逐本还原。
-     * 单本加密的书（salt 非空）有自己的密码，不归分组锁管，不能被它解。
+     * 某个书架下全部加密书籍（分组密文与单本密文都在内）——
+     * 密钥统一由分组锁定密码管，解除分组加密时逐本还原。
      */
-    @Query("SELECT * FROM books WHERE shelfId = :shelfId AND encrypted = 1 AND salt IS NULL")
+    @Query("SELECT * FROM books WHERE shelfId = :shelfId AND encrypted = 1")
     suspend fun encryptedBooksOfShelf(shelfId: Long): List<BookEntity>
 
-    /** 某个书架下加密书的数量（含分组密文与单本密文）—— 移除书架前的拦截检查用。 */
+    /** 某个书架下加密书的数量 —— 移除书架前的拦截检查用。 */
     @Query("SELECT COUNT(*) FROM books WHERE shelfId = :shelfId AND encrypted = 1")
     suspend fun countEncryptedBooks(shelfId: Long): Int
 

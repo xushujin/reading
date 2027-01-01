@@ -124,7 +124,8 @@ class BookshelfViewModel(
 
     fun openEncrypt(shelf: ShelfEntity) {
         _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.Encrypt(shelf)
+        // 分组还没有锁定密码时先设置它（弹「设密码 + 确认」框），否则输密码验证
+        _pendingCrypto.value = CryptoRequest.Encrypt(shelf, setup = shelf.salt.isNullOrEmpty())
     }
 
     fun openUnlock(shelf: ShelfEntity) {
@@ -137,9 +138,10 @@ class BookshelfViewModel(
         _pendingCrypto.value = CryptoRequest.Decrypt(shelf)
     }
 
-    fun openEncryptBook(book: BookEntity) {
+    /** 单本加密一本书。setup = true 表示所属分组还没有锁定密码，先设置它。 */
+    fun openEncryptBook(book: BookEntity, setup: Boolean) {
         _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.EncryptBook(book)
+        _pendingCrypto.value = CryptoRequest.EncryptBook(book, setup)
     }
 
     fun openUnlockBook(book: BookEntity) {

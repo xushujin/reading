@@ -135,10 +135,11 @@ fun BookshelfScreen(
     val unlockedShelves by viewModel.unlockedShelves.collectAsState()
     val unlockedBooks by viewModel.unlockedBooks.collectAsState()
 
-    // 单本加密且未解锁的书：点击不进阅读页，直接弹解锁。分组密文的书
-    // 跟随分组的锁（列表本身就不可见），不需要在这里拦。
+    // 单本加密且未解锁的书：点击不进阅读页，直接弹解锁。列表已解锁（分组会话
+    // 有文件密钥）的密文书可以直接读，不需要拦。分组密文的书在列表锁定时
+    // 整组不可见，不会走到这里。
     val openBook: (BookEntity) -> Unit = { book ->
-        if (book.encrypted && book.salt != null && book.id !in unlockedBooks) {
+        if (book.encrypted && book.id !in unlockedBooks && book.shelfId !in unlockedShelves) {
             viewModel.openUnlockBook(book)
         } else {
             onOpenBook(book.id)
@@ -146,18 +147,24 @@ fun BookshelfScreen(
     }
 
     /** 按书的状态构造单本加密菜单：未加密给加密入口，单本密文按锁定态给解锁/锁定。 */
-    fun bookCryptoMenu(book: BookEntity): BookCryptoMenu? = when {
-        !book.encrypted -> BookCryptoMenu(encrypt = { viewModel.openEncryptBook(book) })
-        book.salt != null -> {
-            val locked = book.id !in unlockedBooks
-            BookCryptoMenu(
-                unlock = if (locked) ({ viewModel.openUnlockBook(book) }) else null,
-                lock = if (!locked) ({ viewModel.lockBook(book) }) else null,
-                decrypt = { viewModel.openDecryptBook(book) },
-            )
+    fun bookCryptoMenu(book: BookEntity): BookCryptoMenu? {
+        val shelf = shelves.firstOrNull { it.shelf.id == book.shelfId }?.shelf ?: return null
+        return when {
+            !book.encrypted ->
+                BookCryptoMenu(
+                    encrypt = { viewModel.openEncryptBook(book, setup = shelf.salt.isNullOrEmpty()) },
+                )
+            // 列表加密中：密文随列表锁（解锁列表全组可读），单本只提供「解除加密」
+            shelf.encrypted -> BookCryptoMenu(decrypt = { viewModel.openDecryptBook(book) })
+            else -> {
+                val locked = book.id !in unlockedBooks
+                BookCryptoMenu(
+                    unlock = if (locked) ({ viewModel.openUnlockBook(book) }) else null,
+                    lock = if (!locked) ({ viewModel.lockBook(book) }) else null,
+                    decrypt = { viewModel.openDecryptBook(book) },
+                )
+            }
         }
-
-        else -> null
     }
 
     // 老书架只持久化过读权限，删文件会失败。这里让用户重新选一次同一个目录来补授权，
@@ -230,8 +237,8 @@ fun BookshelfScreen(
                                         deleteFileChecked = deleteFile
                                         pendingBookRemoval = book
                                     },
-                                    bookLocked = book.encrypted && book.salt != null &&
-                                        book.id !in unlockedBooks,
+                                    bookLocked = book.encrypted && book.id !in unlockedBooks &&
+                                        book.shelfId !in unlockedShelves,
                                     cryptoMenu = bookCryptoMenu(book),
                                 )
                             }
@@ -282,8 +289,8 @@ fun BookshelfScreen(
                                             deleteFileChecked = deleteFile
                                             pendingBookRemoval = book
                                         },
-                                        bookLocked = book.encrypted && book.salt != null &&
-                                            book.id !in unlockedBooks,
+                                        bookLocked = book.encrypted && book.id !in unlockedBooks &&
+                                            book.shelfId !in unlockedShelves,
                                         cryptoMenu = bookCryptoMenu(book),
                                     )
                                 }
