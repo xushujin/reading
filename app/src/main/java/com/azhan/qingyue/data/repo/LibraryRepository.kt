@@ -12,6 +12,7 @@ import com.azhan.qingyue.data.local.LibraryDao
 import com.azhan.qingyue.data.local.ShelfEntity
 import com.azhan.qingyue.data.local.ShelfWithBooks
 import com.azhan.qingyue.security.CryptoSession
+import com.azhan.qingyue.security.DeviceKeyWrap
 import com.azhan.qingyue.security.ShelfCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow

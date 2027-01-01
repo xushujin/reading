@@ -177,7 +177,7 @@ class BookshelfViewModel(
                     result.failed.isEmpty() ->
                         "已加密「$targetName」，共 ${result.count} 本（原文件已替换为密文）"
 
-                    result.count == 0 -> "$action失败：「${result.failed.first()}」"
+                    result.count == 0 -> "${action}失败：「${result.failed.first()}」"
                     else ->
                         "已加密 ${result.count} 本，${result.failed.size} 本失败：" +
                             "「${result.failed.first()}」"
