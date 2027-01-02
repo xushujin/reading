@@ -46,8 +46,12 @@ sealed interface CryptoRequest {
         val thenEncryptBookId: Long? = null,
     ) : CryptoRequest
 
-    /** 输入密码解锁阅读（不还原文件，只是把文件密钥放进内存会话）。 */
-    data class UnlockShelf(val shelf: ShelfEntity) : CryptoRequest
+    /** 输入密码解锁阅读（不还原文件，只是把文件密钥放进内存会话并解锁这个列表）。 */
+    data class UnlockShelf(
+        val shelf: ShelfEntity,
+        /** 从列表头 / 锁定提示点开的：解锁成功后自动展开这个列表。 */
+        val expandAfter: Boolean = false,
+    ) : CryptoRequest
     data class UnlockBook(val book: BookEntity) : CryptoRequest
 
     /** 输入密码解除加密（把密文还原成明文文件）。 */
@@ -100,7 +104,7 @@ internal fun CryptoPasswordDialog(
                 else if (request.thenEncryptBookId != null) "\n\n设置完成后会立即锁定列表并加密这本书。"
                 else ""
         is CryptoRequest.UnlockShelf ->
-            "输入分组锁定密码，解锁后即可阅读这个列表里的加密书。" +
+            "输入列表锁定密码，解锁后查看这个列表里的书目并阅读。" +
                 "\n\n卸载重装后重新添加原目录，也可以在这里输入原密码恢复。"
         is CryptoRequest.UnlockBook ->
             if (request.book.format.isBlank()) {

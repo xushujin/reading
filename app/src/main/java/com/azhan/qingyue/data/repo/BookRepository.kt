@@ -65,6 +65,13 @@ class BookRepository(
 
     private suspend fun loadDocumentInternal(book: BookEntity): BookDocument =
         withContext(Dispatchers.IO) {
+            // 列表锁定后必须先输密码：拦住不经过书架入口的加载（缓存命中也要拦），
+            // 解锁后文件密钥会在 CryptoSession 里，放行。
+            val shelf = dao.findShelf(book.shelfId)
+            if (shelf != null && !shelf.salt.isNullOrEmpty() && CryptoSession.key(book.shelfId) == null) {
+                error("列表「${shelf.name}」已锁定，请先在书架页输入密码解锁")
+            }
+
             documentCache.get(book.id)?.let { return@withContext it }
 
             val stamp = querySourceStamp(Uri.parse(book.documentUri))

@@ -133,12 +133,19 @@ fun BookshelfScreen(
     val cryptoProgress by viewModel.cryptoProgress.collectAsState()
     val unlockedShelves by viewModel.unlockedShelves.collectAsState()
 
-    // 加密的书点击时若本会话还没解锁过密码，弹解锁框；解锁成功后自动打开阅读页。
+    // 列表锁定后必须先输密码：锁定且未解锁列表里的书（不管明文还是密文）点击都先弹解锁，
+    // 解锁成功后自动打开阅读页。未锁定列表的加密书按单本密文兜底解锁。
     var pendingOpenBookId by remember { mutableStateOf<Long?>(null) }
     val openBook: (BookEntity) -> Unit = { book ->
-        if (book.encrypted && book.shelfId !in unlockedShelves) {
+        val shelf = shelves.firstOrNull { it.shelf.id == book.shelfId }?.shelf
+        val shelfLocked = shelf != null && !shelf.salt.isNullOrEmpty()
+        if (book.shelfId !in unlockedShelves && (shelfLocked || book.encrypted)) {
             pendingOpenBookId = book.id
-            viewModel.openUnlockBook(book)
+            if (shelf != null && !book.encrypted) {
+                viewModel.openUnlockShelf(shelf)
+            } else {
+                viewModel.openUnlockBook(book)
+            }
         } else {
             pendingOpenBookId = null
             onOpenBook(book.id)
@@ -253,10 +260,17 @@ fun BookshelfScreen(
                         // 首页再列一遍等于同一份数据有两个入口，反而不好找。
 
                         shelves.forEach { shelf ->
-                            val expanded = shelf.shelf.id in expandedShelves
-                            val locked = !shelf.shelf.salt.isNullOrEmpty() || shelf.shelf.encrypted
+                            val locked = !shelf.shelf.salt.isNullOrEmpty()
+                            val unlocked = shelf.shelf.id in unlockedShelves
+                            // 锁定且未解锁的列表不展开、不展示书目；点击列表头弹密码框。
+                            val expanded = shelf.shelf.id in expandedShelves && (!locked || unlocked)
                             val hasEncryptedBooks = shelf.books.any { it.encrypted }
                             val hasPlainBooks = shelf.books.any { !it.encrypted }
+                            val requestUnlock: (() -> Unit)? = if (locked && !unlocked) {
+                                { viewModel.openUnlockShelf(shelf.shelf, expandAfter = true) }
+                            } else {
+                                null
+                            }
                             val onRemoveShelf: (() -> Unit)? = if (hasEncryptedBooks) {
                                 null
                             } else {
@@ -278,16 +292,37 @@ fun BookshelfScreen(
                                     count = shelf.books.size,
                                     expanded = expanded,
                                     locked = locked,
-                                    hasPassword = !shelf.shelf.salt.isNullOrEmpty(),
+                                    unlocked = unlocked,
                                     hasEncryptedBooks = hasEncryptedBooks,
                                     hasPlainBooks = hasPlainBooks,
-                                    onToggle = { viewModel.toggleShelf(shelf.shelf.id) },
+                                    onToggle = {
+                                        requestUnlock?.invoke()
+                                            ?: viewModel.toggleShelf(shelf.shelf.id)
+                                    },
+                                    onUnlockShelf = requestUnlock,
                                     onRescan = { viewModel.rescan(shelf.shelf.id) },
                                     onRemove = onRemoveShelf,
-                                    onSetPassword = { viewModel.openSetPassword(shelf.shelf) },
+                                    // 已锁定的列表不再出现「设置密码」——不能绕过密码重设。
+                                    onSetPassword = if (locked) {
+                                        null
+                                    } else {
+                                        { viewModel.openSetPassword(shelf.shelf) }
+                                    },
                                     onEncryptShelf = onEncryptShelfAction,
                                     onDecryptShelf = onDecryptShelfAction,
                                 )
+                            }
+                            if (locked && !unlocked) {
+                                item(key = "shelf-locked-${shelf.shelf.id}") {
+                                    LockedShelfHint(
+                                        onClick = {
+                                            viewModel.openUnlockShelf(
+                                                shelf.shelf,
+                                                expandAfter = true,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                             if (expanded) {
                                 items(shelf.books, key = { "book-${it.id}" }) { book ->
@@ -583,9 +618,11 @@ private fun GroupLabel(text: String) {
  * 分组头。目录分组与收藏分组共用 ——
  * 收藏没有「重新扫描 / 移除」这类操作，传 null 就不显示菜单。
  *
- * 加密不隐藏列表：已设锁定密码的分组头部显示 🔒 与「已锁定」；
- * 菜单只给出当前确实可执行的动作：设置密码、加密整个列表（还有明文时）、
- * 解除加密（有密文时）、重新扫描、移除书架（没有密文时）。
+ * 已设锁定密码的分组头部显示 🔒 与「已锁定」：
+ * - 未解锁：菜单只有「解锁列表…」，其它操作要解锁后才能用；
+ * - 已解锁 / 未锁定：菜单只列出当前能执行的动作 —— 未锁定时才有「设置密码…」，
+ *   有明文时「加密整个列表」，有密文时「解除加密…」，以及重新扫描、移除书架
+ *   （有密文时隐藏）。
  */
 @Composable
 private fun GroupHeader(
@@ -595,12 +632,13 @@ private fun GroupHeader(
     onToggle: () -> Unit,
     /** 列表已锁定（已设置锁定密码）。 */
     locked: Boolean = false,
-    /** 列表已设置锁定密码（决定「加密整个列表」是否需要先设密码）。 */
-    hasPassword: Boolean = false,
+    /** 本次会话已解锁该列表。 */
+    unlocked: Boolean = false,
     /** 列表下还有密文文件（决定是否显示「解除加密」）。 */
     hasEncryptedBooks: Boolean = false,
     /** 列表下还有明文文件（决定是否显示「加密整个列表」）。 */
     hasPlainBooks: Boolean = false,
+    onUnlockShelf: (() -> Unit)? = null,
     onRescan: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onSetPassword: (() -> Unit)? = null,
@@ -670,7 +708,17 @@ private fun GroupHeader(
                 .size(18.dp)
                 .rotate(arrowRotation),
         )
-        if (onRescan != null || onRemove != null || onSetPassword != null) {
+        val unlockOnly = locked && !unlocked
+        val showMenu = if (unlockOnly) {
+            onUnlockShelf != null
+        } else {
+            (!locked && onSetPassword != null) ||
+                (hasPlainBooks && onEncryptShelf != null) ||
+                (hasEncryptedBooks && onDecryptShelf != null) ||
+                onRescan != null ||
+                onRemove != null
+        }
+        if (showMenu) {
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(
@@ -684,43 +732,87 @@ private fun GroupHeader(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
-                    onSetPassword?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("设置密码…") },
-                            onClick = { menuOpen = false; action() },
-                        )
-                    }
-                    if (hasPlainBooks) {
-                        onEncryptShelf?.let { action ->
+                    if (unlockOnly) {
+                        onUnlockShelf?.let { action ->
                             DropdownMenuItem(
-                                text = { Text(if (hasPassword) "加密整个列表" else "加密整个列表…") },
+                                text = { Text("解锁列表…") },
                                 onClick = { menuOpen = false; action() },
                             )
                         }
-                    }
-                    if (hasEncryptedBooks) {
-                        onDecryptShelf?.let { action ->
+                    } else {
+                        // 已锁定的列表不显示「设置密码」：锁定后不能绕过密码重设。
+                        if (!locked) {
+                            onSetPassword?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("设置密码…") },
+                                    onClick = { menuOpen = false; action() },
+                                )
+                            }
+                        }
+                        if (hasPlainBooks) {
+                            onEncryptShelf?.let { action ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (locked) "加密整个列表" else "加密整个列表…")
+                                    },
+                                    onClick = { menuOpen = false; action() },
+                                )
+                            }
+                        }
+                        if (hasEncryptedBooks) {
+                            onDecryptShelf?.let { action ->
+                                DropdownMenuItem(
+                                    text = { Text("解除加密…") },
+                                    onClick = { menuOpen = false; action() },
+                                )
+                            }
+                        }
+                        onRescan?.let { action ->
                             DropdownMenuItem(
-                                text = { Text("解除加密…") },
+                                text = { Text("重新扫描") },
                                 onClick = { menuOpen = false; action() },
                             )
                         }
-                    }
-                    onRescan?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("重新扫描") },
-                            onClick = { menuOpen = false; action() },
-                        )
-                    }
-                    onRemove?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("移除书架") },
-                            onClick = { menuOpen = false; action() },
-                        )
+                        onRemove?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("移除书架") },
+                                onClick = { menuOpen = false; action() },
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/** 锁定且未解锁列表的提示行：点一下输入密码，解锁后展开书目。 */
+@Composable
+private fun LockedShelfHint(onClick: () -> Unit) {
+    val palette = LocalReaderPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 38.dp, end = 22.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = "列表已锁定，点击输入密码查看书目",
+            fontSize = 12.sp,
+            color = palette.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

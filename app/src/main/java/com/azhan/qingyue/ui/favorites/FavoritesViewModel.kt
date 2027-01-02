@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.azhan.qingyue.data.local.BookEntity
 import com.azhan.qingyue.data.local.ClipEntity
+import com.azhan.qingyue.data.local.ShelfEntity
 import com.azhan.qingyue.data.repo.LibraryRepository
 import com.azhan.qingyue.data.repo.ShelfCryptoResult
 import com.azhan.qingyue.ui.bookshelf.CryptoRequest
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -34,9 +36,22 @@ class FavoritesViewModel(
     val clips: StateFlow<List<ClipEntity>> = library.observeClips()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** 收藏的电子书。加密的书仍显示（带 🔒），点击时解密阅读。 */
-    val favoriteBooks: StateFlow<List<BookEntity>> = library.observeFavorites()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /**
+     * 收藏的电子书。已锁定且本次会话未解锁的列表，其书目不在这里露出
+     * （锁定列表的密码保护同样覆盖收藏页，解锁后自动恢复显示）。
+     */
+    val favoriteBooks: StateFlow<List<BookEntity>> =
+        combine(
+            library.observeFavorites(),
+            library.observeShelfLockStates(),
+            library.unlockedShelfIds,
+        ) { books: List<BookEntity>, shelves: List<ShelfEntity>, unlocked: Set<Long> ->
+            val lockedIds = shelves.asSequence()
+                .filter { !it.salt.isNullOrEmpty() && it.id !in unlocked }
+                .map { it.id }
+                .toSet()
+            books.filter { it.shelfId !in lockedIds }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _tab = MutableStateFlow(FavoriteTab.CLIPS)
     val tab: StateFlow<FavoriteTab> = _tab.asStateFlow()

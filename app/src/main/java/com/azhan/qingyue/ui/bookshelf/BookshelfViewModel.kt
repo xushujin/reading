@@ -40,9 +40,22 @@ class BookshelfViewModel(
     val shelves: StateFlow<List<ShelfWithBooks>> = library.observeShelves()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** 首页「最近阅读」只展示最近 3 本。 */
-    val recent: StateFlow<List<BookEntity>> = library.observeRecent()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /**
+     * 首页「最近阅读」只展示最近 3 本。
+     * 已锁定且本次会话还没解锁的列表，其书目不出现在这里。
+     */
+    val recent: StateFlow<List<BookEntity>> =
+        combine(
+            library.observeRecent(12),
+            library.observeShelfLockStates(),
+            library.unlockedShelfIds,
+        ) { books: List<BookEntity>, shelves: List<ShelfEntity>, unlocked: Set<Long> ->
+            val lockedIds = shelves.asSequence()
+                .filter { !it.salt.isNullOrEmpty() && it.id !in unlocked }
+                .map { it.id }
+                .toSet()
+            books.filter { it.shelfId !in lockedIds }.take(3)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -59,12 +72,17 @@ class BookshelfViewModel(
      * 还得额外操心两边不同步（比如刚收藏完、刚扫完目录）。
      */
     val searchResults: StateFlow<List<BookEntity>> =
-        combine(shelves, _searchQuery) { groups, query ->
+        combine(shelves, library.unlockedShelfIds, _searchQuery) {
+                groups: List<ShelfWithBooks>, unlocked: Set<Long>, query: String ->
             if (query.isBlank()) {
                 // 空查询直接短路，不必遍历全部书籍
                 emptyList()
             } else {
                 groups.asSequence()
+                    // 已锁定且未解锁的列表不参与搜索，避免绕过密码看到里面的书名。
+                    .filter { group ->
+                        group.shelf.salt.isNullOrEmpty() || group.shelf.id in unlocked
+                    }
                     .flatMap { it.books.asSequence() }
                     .filter { it.matchesSearch(query) }
                     .sortedBy { it.title }
@@ -134,9 +152,9 @@ class BookshelfViewModel(
         }
     }
 
-    fun openUnlockShelf(shelf: ShelfEntity) {
+    fun openUnlockShelf(shelf: ShelfEntity, expandAfter: Boolean = false) {
         _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.UnlockShelf(shelf)
+        _pendingCrypto.value = CryptoRequest.UnlockShelf(shelf, expandAfter = expandAfter)
     }
 
     fun openUnlockBook(book: BookEntity) {
@@ -244,6 +262,12 @@ class BookshelfViewModel(
             }
             _cryptoBusy.value = false
             reportCryptoResult(result, targetName, "加密")
+            // 从列表头 / 锁定提示触发的解锁：成功后直接展开该列表查看书目。
+            if (result is ShelfCryptoResult.Unlocked) {
+                if (request is CryptoRequest.UnlockShelf && request.expandAfter) {
+                    _expandedShelves.update { it + request.shelf.id }
+                }
+            }
         }
     }
 
