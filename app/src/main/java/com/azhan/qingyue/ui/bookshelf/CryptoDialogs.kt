@@ -32,7 +32,7 @@ import com.azhan.qingyue.ui.theme.LocalReaderPalette
  * 需要弹密码框的请求。
  *
  * 加密（整列表 / 单本）**不需要密码**，直接执行，所以不在这些请求里 ——
- * 只有「锁定」「解锁阅读」「解除加密」「取消锁定」才弹框。
+ * 只有「锁定」「解锁阅读」「解除加密」「去掉锁定密码」才弹框。
  */
 sealed interface CryptoRequest {
     /**
@@ -58,7 +58,7 @@ sealed interface CryptoRequest {
     data class DecryptShelf(val shelf: ShelfEntity) : CryptoRequest
     data class DecryptBook(val book: BookEntity) : CryptoRequest
 
-    /** 取消列表锁定：输入当前锁定密码确认，清掉锁定信息。 */
+    /** 去掉列表锁定密码：输入当前锁定密码确认，清掉锁定信息（有密文会先自动解密）。 */
     data class ClearLock(val shelf: ShelfEntity) : CryptoRequest
 }
 
@@ -88,7 +88,7 @@ internal fun CryptoPasswordDialog(
     val isSetPassword = request.needsConfirm
     val title = when (request) {
         is CryptoRequest.SetPassword -> "锁定「${request.shelf.name}」"
-        is CryptoRequest.ClearLock -> "取消锁定「${request.shelf.name}」"
+        is CryptoRequest.ClearLock -> "去掉锁定密码「${request.shelf.name}」"
         is CryptoRequest.UnlockShelf -> "解锁「${request.shelf.name}」"
         is CryptoRequest.UnlockBook ->
             if (request.book.format.isBlank()) "解锁加密文件"
@@ -124,8 +124,9 @@ internal fun CryptoPasswordDialog(
             "解除加密会把这本书的密文还原成明文文件并删除密文。\n\n" +
                 "需要输入分组锁定密码确认。"
         is CryptoRequest.ClearLock ->
-            "取消锁定后，这个列表不再需要密码就能查看和阅读书目。\n\n" +
-                "需要输入当前锁定密码确认。列表里还有加密文件时不能取消锁定，请先解除加密。"
+            "去掉锁定密码后，这个列表不再需要密码就能查看和阅读书目。\n\n" +
+                "需要输入当前锁定密码确认。列表里还有加密文件时，会先自动解除加密" +
+                "（把密文还原成原文件，可能需要一点时间），再清除锁定密码。"
     }
     val shownError = localError ?: error
     val message = if (shownError.isNullOrBlank()) desc else "$desc\n\n$shownError"
@@ -139,7 +140,7 @@ internal fun CryptoPasswordDialog(
                 else "锁定"
             is CryptoRequest.UnlockShelf, is CryptoRequest.UnlockBook -> "解锁"
             is CryptoRequest.DecryptShelf, is CryptoRequest.DecryptBook -> "解除加密"
-            is CryptoRequest.ClearLock -> "取消锁定"
+            is CryptoRequest.ClearLock -> "去掉锁定密码"
         },
         onConfirm = {
             when {

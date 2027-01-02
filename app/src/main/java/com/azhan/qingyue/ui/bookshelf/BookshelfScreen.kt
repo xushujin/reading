@@ -286,19 +286,19 @@ fun BookshelfScreen(
                             } else {
                                 null
                             }
-                            // 已锁定且已解锁：可以重新锁定；取消锁定需先解除加密（有密文时不可用）。
+                            // 已锁定且已解锁：可以重新锁定。
                             val onLockAction: (() -> Unit)? = if (locked && unlocked) {
                                 { viewModel.lockShelf(shelf.shelf) }
                             } else {
                                 null
                             }
-                            // 取消锁定需要输密码确认，锁定未解锁时也能直接操作（不必先解锁）。
-                            val onClearLockAction: (() -> Unit)? =
-                                if (locked && !hasEncryptedBooks) {
-                                    { viewModel.openClearLock(shelf.shelf) }
-                                } else {
-                                    null
-                                }
+                            // 去掉锁定密码：任何已锁定状态都能操作（未解锁也可直接输密码确认）；
+                            // 列表里还有密文时确认后会先自动解除加密，再清除锁定。
+                            val onClearLockAction: (() -> Unit)? = if (locked) {
+                                { viewModel.openClearLock(shelf.shelf) }
+                            } else {
+                                null
+                            }
                             item(key = "shelf-${shelf.shelf.id}") {
                                 GroupHeader(
                                     name = shelf.shelf.name,
@@ -642,10 +642,10 @@ private fun GroupLabel(text: String) {
  * 收藏没有「重新扫描 / 移除」这类操作，传 null 就不显示菜单。
  *
  * 已设锁定密码的分组头部显示 🔒 与「已锁定」：
- * - 未解锁：菜单有「解锁列表…」与「取消锁定…」（需密码确认），其它操作要解锁后才能用；
+ * - 未解锁：菜单有「解锁列表…」与「去掉锁定密码…」（需密码确认），其它操作要解锁后才能用；
  * - 未锁定：菜单有「锁定…」（设密码并立即锁定）；
- * - 已锁定且已解锁：菜单有「锁定」（重新锁定）与「取消锁定…」（有密文时隐藏，
- *   须先解除加密）；
+ * - 已锁定且已解锁：菜单有「锁定」（重新锁定）与「去掉锁定密码…」；
+ *   列表里还有密文时，去掉密码会先把密文还原成明文（带进度条）再清除锁定；
  * - 其余按状态列出可执行项：有明文「加密整个列表」、有密文「解除加密…」、
  *   重新扫描、移除书架（有密文时隐藏）。
  */
@@ -668,7 +668,7 @@ private fun GroupHeader(
     onSetPassword: (() -> Unit)? = null,
     /** 已锁定且已解锁列表的「锁定」：清掉会话解锁状态，重新上锁。 */
     onLock: (() -> Unit)? = null,
-    /** 已解锁列表的「取消锁定…」：输入密码确认后移除锁定。 */
+    /** 已锁定列表的「去掉锁定密码…」：输入密码确认后移除锁定（有密文会先自动解密）。 */
     onClearLock: (() -> Unit)? = null,
     onRescan: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
@@ -771,10 +771,10 @@ private fun GroupHeader(
                                 onClick = { menuOpen = false; action() },
                             )
                         }
-                        // 锁定未解锁时也能直接取消锁定（仍需输入密码确认，不能绕过密码）。
+                        // 锁定未解锁时也能直接去掉锁定密码（仍需输入密码确认，不能绕过密码）。
                         onClearLock?.let { action ->
                             DropdownMenuItem(
-                                text = { Text("取消锁定…") },
+                                text = { Text("去掉锁定密码…") },
                                 onClick = { menuOpen = false; action() },
                             )
                         }
@@ -788,7 +788,7 @@ private fun GroupHeader(
                                 )
                             }
                         } else {
-                            // 已锁定且已解锁：可重新锁定或取消锁定（有密文时须先解除加密）。
+                            // 已锁定且已解锁：可重新锁定或去掉锁定密码。
                             onLock?.let { action ->
                                 DropdownMenuItem(
                                     text = { Text("锁定") },
@@ -797,7 +797,7 @@ private fun GroupHeader(
                             }
                             onClearLock?.let { action ->
                                 DropdownMenuItem(
-                                    text = { Text("取消锁定…") },
+                                    text = { Text("去掉锁定密码…") },
                                     onClick = { menuOpen = false; action() },
                                 )
                             }

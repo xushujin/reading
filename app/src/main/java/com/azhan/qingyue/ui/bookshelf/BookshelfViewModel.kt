@@ -131,7 +131,7 @@ class BookshelfViewModel(
         }
     }
 
-    /** 取消列表锁定：弹框输入当前密码确认。 */
+    /** 去掉列表锁定密码：弹框输入当前密码确认（有密文会先自动解除加密）。 */
     fun openClearLock(shelf: ShelfEntity) {
         _cryptoError.value = null
         _pendingCrypto.value = CryptoRequest.ClearLock(shelf)
@@ -203,7 +203,7 @@ class BookshelfViewModel(
 
             is ShelfCryptoResult.LockRemoved -> {
                 _pendingCrypto.value = null
-                _message.value = "已取消「$targetName」的锁定"
+                _message.value = "已去掉「$targetName」的锁定密码"
             }
 
             is ShelfCryptoResult.Encrypted -> {
@@ -294,7 +294,7 @@ class BookshelfViewModel(
             if (result is ShelfCryptoResult.PasswordSet && request is CryptoRequest.SetPassword) {
                 _expandedShelves.update { it - request.shelf.id }
             }
-            // 取消锁定后直接展开列表，立刻看到书目。
+            // 去掉锁定密码后直接展开列表，立刻看到书目。
             if (result is ShelfCryptoResult.LockRemoved && request is CryptoRequest.ClearLock) {
                 _expandedShelves.update { it + request.shelf.id }
             }

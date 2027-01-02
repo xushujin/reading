@@ -426,11 +426,11 @@ class LibraryRepository(
     }
 
     /**
-     * 取消列表锁定：输入当前锁定密码确认后，清掉 salt / 密钥包裹信息，
+     * 去掉列表的锁定密码：输入当前锁定密码确认后，清掉 salt / 密钥包裹信息，
      * 列表回到未锁定状态（之后查看书目不再需要密码）。
      *
-     * 列表里还有密文文件时不允许取消锁定 —— 文件密钥只靠密码包裹的那份保存，
-     * 锁定信息一清，密文就再也解不开了，必须先解除加密。
+     * 列表里还有密文文件时，会先把它们全部还原成明文（逐本进度条）再清锁定 ——
+     * 否则锁定信息一清，密文就再也解不开了。任一本还原失败就保留锁定，可重试。
      */
     suspend fun clearShelfPassword(shelfId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
@@ -439,13 +439,25 @@ class LibraryRepository(
             if (shelf.salt.isNullOrEmpty()) {
                 return@withContext ShelfCryptoResult.Failed("这个列表没有锁定")
             }
-            fileKeyForPassword(shelf, password)
+            val key = fileKeyForPassword(shelf, password)
                 ?: return@withContext ShelfCryptoResult.Failed("密码错误")
-            val encryptedCount = dao.countEncryptedBooks(shelfId)
-            if (encryptedCount > 0) {
-                return@withContext ShelfCryptoResult.Failed(
-                    "列表里还有 $encryptedCount 本加密的书，请先解除加密再取消锁定",
-                )
+            val encryptedBooks = dao.encryptedBooksOfShelf(shelfId)
+            if (encryptedBooks.isNotEmpty()) {
+                if (!hasTreePermission(Uri.parse(shelf.treeUri), needWrite = true)) {
+                    return@withContext ShelfCryptoResult.Failed(
+                        "系统没有这个目录的写入权限，请先在书架页重新添加该目录补授权",
+                    )
+                }
+                healDeviceWrappedKey(shelf, key)
+                CryptoSession.register(shelfId, key)
+                _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+                val (_, failed) = decryptBooks(encryptedBooks, key, Uri.parse(shelf.treeUri))
+                if (failed.isNotEmpty()) {
+                    return@withContext ShelfCryptoResult.Failed(
+                        "还有 ${failed.size} 本未能解除加密（如「${failed.first()}」），" +
+                            "已保留锁定密码，请重试",
+                    )
+                }
             }
             dao.updateShelfLock(
                 id = shelfId,
@@ -485,25 +497,7 @@ class LibraryRepository(
             CryptoSession.register(shelfId, key)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
 
-            val failed = mutableListOf<String>()
-            var count = 0
-            val treeUri = Uri.parse(shelf.treeUri)
-            encryptedBooks.forEachIndexed { index, book ->
-                _cryptoProgress.value = CryptoProgress("decrypt", index + 1, encryptedBooks.size, book.title)
-                runCatching {
-                    val restored = decryptBookFile(book, key, treeUri)
-                    dao.updateBook(
-                        book.copy(
-                            documentUri = restored.uri,
-                            encrypted = false,
-                            fileName = restored.fileName,
-                            format = restored.format,
-                            title = restoredTitle(book, restored.fileName),
-                        ),
-                    )
-                }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
-            }
-            _cryptoProgress.value = null
+            val (count, failed) = decryptBooks(encryptedBooks, key, Uri.parse(shelf.treeUri))
 
             if (failed.isEmpty()) {
                 dao.setShelfEncrypted(shelfId, false)
@@ -512,6 +506,36 @@ class LibraryRepository(
             }
             ShelfCryptoResult.Decrypted(count, failed)
         }
+
+    /**
+     * 把一批密文逐本还原成明文文件（更新书目、删除密文），进度写到 [cryptoProgress]。
+     * 返回 (成功本数, 失败文件名列表)，调用方决定是清分组加密标志还是保留锁定。
+     */
+    private suspend fun decryptBooks(
+        books: List<BookEntity>,
+        key: SecretKeySpec,
+        treeUri: Uri,
+    ): Pair<Int, List<String>> {
+        val failed = mutableListOf<String>()
+        var count = 0
+        books.forEachIndexed { index, book ->
+            _cryptoProgress.value = CryptoProgress("decrypt", index + 1, books.size, book.title)
+            runCatching {
+                val restored = decryptBookFile(book, key, treeUri)
+                dao.updateBook(
+                    book.copy(
+                        documentUri = restored.uri,
+                        encrypted = false,
+                        fileName = restored.fileName,
+                        format = restored.format,
+                        title = restoredTitle(book, restored.fileName),
+                    ),
+                )
+            }.onSuccess { count += 1 }.onFailure { failed += book.fileName }
+        }
+        _cryptoProgress.value = null
+        return count to failed
+    }
 
     // ---------------- 单本加密 ----------------
     //
