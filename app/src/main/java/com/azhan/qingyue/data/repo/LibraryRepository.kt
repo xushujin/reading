@@ -53,6 +53,9 @@ sealed interface ShelfCryptoResult {
     /** 分组锁定密码已设置或修改。 */
     data object PasswordSet : ShelfCryptoResult
 
+    /** 取消列表锁定完成（密码包裹信息已清除，列表回到未锁定状态）。 */
+    data object LockRemoved : ShelfCryptoResult
+
     /** 文件级加密完成。个别文件失败时 [failed] 非空：失败的书保持明文，列表仍会加密。 */
     data class Encrypted(val count: Int, val failed: List<String>) : ShelfCryptoResult
 
@@ -341,7 +344,9 @@ class LibraryRepository(
                 deviceWrappedKey = deviceWrapped,
                 iterations = ShelfCrypto.LOCK_ITERATIONS,
             )
-            CryptoSession.register(shelfId, key)
+            // 设置密码即进入锁定状态：清掉本会话里这个列表的密钥，设置完要重新
+            // 输入密码才能查看书目；后续加密仍用 Keystore 包裹的副本，不受影响。
+            CryptoSession.unregister(shelfId)
             _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
             // 已加密的文件同步新的包裹信息，之后卸载重装用当前密码也能从文件头恢复。
             rewriteEncryptedFiles(
@@ -419,6 +424,41 @@ class LibraryRepository(
         CryptoSession.unregister(shelfId)
         _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
     }
+
+    /**
+     * 取消列表锁定：输入当前锁定密码确认后，清掉 salt / 密钥包裹信息，
+     * 列表回到未锁定状态（之后查看书目不再需要密码）。
+     *
+     * 列表里还有密文文件时不允许取消锁定 —— 文件密钥只靠密码包裹的那份保存，
+     * 锁定信息一清，密文就再也解不开了，必须先解除加密。
+     */
+    suspend fun clearShelfPassword(shelfId: Long, password: String): ShelfCryptoResult =
+        withContext(Dispatchers.IO) {
+            val shelf = dao.findShelf(shelfId)
+                ?: return@withContext ShelfCryptoResult.Failed("目录不存在")
+            if (shelf.salt.isNullOrEmpty()) {
+                return@withContext ShelfCryptoResult.Failed("这个列表没有锁定")
+            }
+            fileKeyForPassword(shelf, password)
+                ?: return@withContext ShelfCryptoResult.Failed("密码错误")
+            val encryptedCount = dao.countEncryptedBooks(shelfId)
+            if (encryptedCount > 0) {
+                return@withContext ShelfCryptoResult.Failed(
+                    "列表里还有 $encryptedCount 本加密的书，请先解除加密再取消锁定",
+                )
+            }
+            dao.updateShelfLock(
+                id = shelfId,
+                encrypted = false,
+                salt = null,
+                wrappedKey = null,
+                deviceWrappedKey = null,
+                iterations = 0,
+            )
+            CryptoSession.unregister(shelfId)
+            _unlockedShelfIds.value = CryptoSession.unlockedShelfIds()
+            ShelfCryptoResult.LockRemoved
+        }
 
     /**
      * 解除分组加密：输入密码后把组内每本密文还原成明文文件并删除密文。

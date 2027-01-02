@@ -116,10 +116,25 @@ class BookshelfViewModel(
     /** 已用密码解开过文件密钥的分组 id —— 会话内阅读加密书免重复输密码。 */
     val unlockedShelves: StateFlow<Set<Long>> = library.unlockedShelfIds
 
-    /** 设置分组锁定密码（已有时重设，文案统一为「设置密码」）。 */
+    /** 锁定列表：弹框设置锁定密码，确认后列表立即进入锁定状态并收起。 */
     fun openSetPassword(shelf: ShelfEntity) {
         _cryptoError.value = null
         _pendingCrypto.value = CryptoRequest.SetPassword(shelf)
+    }
+
+    /** 重新锁定已解锁的列表：清掉本次会话的密钥，立刻回到需要密码的状态。 */
+    fun lockShelf(shelf: ShelfEntity) {
+        viewModelScope.launch {
+            library.lockShelf(shelf.id)
+            _expandedShelves.update { it - shelf.id }
+            _message.value = "已锁定「${shelf.name}」"
+        }
+    }
+
+    /** 取消列表锁定：弹框输入当前密码确认。 */
+    fun openClearLock(shelf: ShelfEntity) {
+        _cryptoError.value = null
+        _pendingCrypto.value = CryptoRequest.ClearLock(shelf)
     }
 
     /** 加密整个列表：已有密码直接免密执行；没密码先引导设密码再自动加密。 */
@@ -183,7 +198,12 @@ class BookshelfViewModel(
         when (result) {
             is ShelfCryptoResult.PasswordSet -> {
                 _pendingCrypto.value = null
-                _message.value = "已设置「$targetName」的密码，列表已锁定"
+                _message.value = "已锁定「$targetName」"
+            }
+
+            is ShelfCryptoResult.LockRemoved -> {
+                _pendingCrypto.value = null
+                _message.value = "已取消「$targetName」的锁定"
             }
 
             is ShelfCryptoResult.Encrypted -> {
@@ -237,6 +257,7 @@ class BookshelfViewModel(
             is CryptoRequest.UnlockBook -> request.book.title
             is CryptoRequest.DecryptShelf -> request.shelf.name
             is CryptoRequest.DecryptBook -> request.book.title
+            is CryptoRequest.ClearLock -> request.shelf.name
         }
         viewModelScope.launch {
             _cryptoBusy.value = true
@@ -259,6 +280,7 @@ class BookshelfViewModel(
                 is CryptoRequest.UnlockBook -> library.unlockBook(request.book.id, password)
                 is CryptoRequest.DecryptShelf -> library.decryptShelf(request.shelf.id, password)
                 is CryptoRequest.DecryptBook -> library.decryptBook(request.book.id, password)
+                is CryptoRequest.ClearLock -> library.clearShelfPassword(request.shelf.id, password)
             }
             _cryptoBusy.value = false
             reportCryptoResult(result, targetName, "加密")
@@ -267,6 +289,14 @@ class BookshelfViewModel(
                 if (request is CryptoRequest.UnlockShelf && request.expandAfter) {
                     _expandedShelves.update { it + request.shelf.id }
                 }
+            }
+            // 设置密码即锁定：把之前的展开状态也清掉，解锁后从头展开。
+            if (result is ShelfCryptoResult.PasswordSet && request is CryptoRequest.SetPassword) {
+                _expandedShelves.update { it - request.shelf.id }
+            }
+            // 取消锁定后直接展开列表，立刻看到书目。
+            if (result is ShelfCryptoResult.LockRemoved && request is CryptoRequest.ClearLock) {
+                _expandedShelves.update { it + request.shelf.id }
             }
         }
     }

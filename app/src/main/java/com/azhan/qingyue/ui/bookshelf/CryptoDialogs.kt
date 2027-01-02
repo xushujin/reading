@@ -32,7 +32,7 @@ import com.azhan.qingyue.ui.theme.LocalReaderPalette
  * 需要弹密码框的请求。
  *
  * 加密（整列表 / 单本）**不需要密码**，直接执行，所以不在这些请求里 ——
- * 只有「设置密码」「解锁阅读」「解除加密」才弹框。
+ * 只有「锁定」「解锁阅读」「解除加密」「取消锁定」才弹框。
  */
 sealed interface CryptoRequest {
     /**
@@ -57,6 +57,9 @@ sealed interface CryptoRequest {
     /** 输入密码解除加密（把密文还原成明文文件）。 */
     data class DecryptShelf(val shelf: ShelfEntity) : CryptoRequest
     data class DecryptBook(val book: BookEntity) : CryptoRequest
+
+    /** 取消列表锁定：输入当前锁定密码确认，清掉锁定信息。 */
+    data class ClearLock(val shelf: ShelfEntity) : CryptoRequest
 }
 
 /** 需要设置新密码（出现「再输入一次」确认框）的请求。 */
@@ -84,7 +87,8 @@ internal fun CryptoPasswordDialog(
 
     val isSetPassword = request.needsConfirm
     val title = when (request) {
-        is CryptoRequest.SetPassword -> "设置「${request.shelf.name}」的密码"
+        is CryptoRequest.SetPassword -> "锁定「${request.shelf.name}」"
+        is CryptoRequest.ClearLock -> "取消锁定「${request.shelf.name}」"
         is CryptoRequest.UnlockShelf -> "解锁「${request.shelf.name}」"
         is CryptoRequest.UnlockBook ->
             if (request.book.format.isBlank()) "解锁加密文件"
@@ -96,12 +100,12 @@ internal fun CryptoPasswordDialog(
     }
     val desc = when (request) {
         is CryptoRequest.SetPassword ->
-            "设置后这个列表会立即锁定，不管列表里的文件是否加密。\n\n" +
-                "之后加密整个列表或某本书都不再需要输入密码，只有解密（阅读加密书 / 解除加密）时才需要。" +
+            "设置锁定密码后，这个列表会立即进入锁定状态并收起，查看书目需要输入密码。" +
+                "\n\n之后加密整个列表或某本书都不再需要输入密码，只有解密（阅读加密书 / 解除加密）时才需要。" +
                 "密码不保存、无法找回 —— 忘记密码将无法解开加密文件。" +
                 "但加密文件自带恢复信息：卸载重装后重新添加原目录，输入这个密码即可恢复。" +
-                if (request.thenEncryptShelf) "\n\n设置完成后会立即锁定列表并加密整个列表。"
-                else if (request.thenEncryptBookId != null) "\n\n设置完成后会立即锁定列表并加密这本书。"
+                if (request.thenEncryptShelf) "\n\n锁定后会立即加密整个列表。"
+                else if (request.thenEncryptBookId != null) "\n\n锁定后会立即加密这本书。"
                 else ""
         is CryptoRequest.UnlockShelf ->
             "输入列表锁定密码，解锁后查看这个列表里的书目并阅读。" +
@@ -119,6 +123,9 @@ internal fun CryptoPasswordDialog(
         is CryptoRequest.DecryptBook ->
             "解除加密会把这本书的密文还原成明文文件并删除密文。\n\n" +
                 "需要输入分组锁定密码确认。"
+        is CryptoRequest.ClearLock ->
+            "取消锁定后，这个列表不再需要密码就能查看和阅读书目。\n\n" +
+                "需要输入当前锁定密码确认。列表里还有加密文件时不能取消锁定，请先解除加密。"
     }
     val shownError = localError ?: error
     val message = if (shownError.isNullOrBlank()) desc else "$desc\n\n$shownError"
@@ -128,10 +135,11 @@ internal fun CryptoPasswordDialog(
         message = message,
         confirmLabel = if (busy) "处理中…" else when (request) {
             is CryptoRequest.SetPassword ->
-                if (request.thenEncryptShelf || request.thenEncryptBookId != null) "设置并加密"
-                else "设置密码"
+                if (request.thenEncryptShelf || request.thenEncryptBookId != null) "锁定并加密"
+                else "锁定"
             is CryptoRequest.UnlockShelf, is CryptoRequest.UnlockBook -> "解锁"
             is CryptoRequest.DecryptShelf, is CryptoRequest.DecryptBook -> "解除加密"
+            is CryptoRequest.ClearLock -> "取消锁定"
         },
         onConfirm = {
             when {
