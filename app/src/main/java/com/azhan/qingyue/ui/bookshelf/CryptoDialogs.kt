@@ -36,7 +36,7 @@ import com.azhan.qingyue.ui.theme.LocalReaderPalette
  */
 sealed interface CryptoRequest {
     /**
-     * 设置或修改分组锁定密码。
+     * 设置分组锁定密码（列表随即进入已锁定状态，与文件是否加密无关）。
      * [thenEncryptShelf] / [thenEncryptBookId] 表示设完密码紧接着免密加密整列表或指定书
      * （用于「列表还没密码就点加密」的引导）。
      */
@@ -44,7 +44,6 @@ sealed interface CryptoRequest {
         val shelf: ShelfEntity,
         val thenEncryptShelf: Boolean = false,
         val thenEncryptBookId: Long? = null,
-        val change: Boolean = false,
     ) : CryptoRequest
 
     /** 输入密码解锁阅读（不还原文件，只是把文件密钥放进内存会话）。 */
@@ -81,9 +80,7 @@ internal fun CryptoPasswordDialog(
 
     val isSetPassword = request.needsConfirm
     val title = when (request) {
-        is CryptoRequest.SetPassword ->
-            if (request.change) "修改「${request.shelf.name}」的锁定密码"
-            else "设置「${request.shelf.name}」的锁定密码"
+        is CryptoRequest.SetPassword -> "设置「${request.shelf.name}」的密码"
         is CryptoRequest.UnlockShelf -> "解锁「${request.shelf.name}」"
         is CryptoRequest.UnlockBook ->
             if (request.book.format.isBlank()) "解锁加密文件"
@@ -95,12 +92,12 @@ internal fun CryptoPasswordDialog(
     }
     val desc = when (request) {
         is CryptoRequest.SetPassword ->
-            "设置这个列表的锁定密码。之后加密整个列表或某本书都不再需要输入密码，" +
-                "只有解密（阅读加密书 / 解除加密）时才需要。\n\n" +
+            "设置后这个列表会立即锁定，不管列表里的文件是否加密。\n\n" +
+                "之后加密整个列表或某本书都不再需要输入密码，只有解密（阅读加密书 / 解除加密）时才需要。" +
                 "密码不保存、无法找回 —— 忘记密码将无法解开加密文件。" +
                 "但加密文件自带恢复信息：卸载重装后重新添加原目录，输入这个密码即可恢复。" +
-                if (request.thenEncryptShelf) "\n\n设置完成后会立即加密整个列表。"
-                else if (request.thenEncryptBookId != null) "\n\n设置完成后会立即加密这本书。"
+                if (request.thenEncryptShelf) "\n\n设置完成后会立即锁定列表并加密整个列表。"
+                else if (request.thenEncryptBookId != null) "\n\n设置完成后会立即锁定列表并加密这本书。"
                 else ""
         is CryptoRequest.UnlockShelf ->
             "输入分组锁定密码，解锁后即可阅读这个列表里的加密书。" +
@@ -127,8 +124,7 @@ internal fun CryptoPasswordDialog(
         message = message,
         confirmLabel = if (busy) "处理中…" else when (request) {
             is CryptoRequest.SetPassword ->
-                if (request.change) "保存新密码"
-                else if (request.thenEncryptShelf || request.thenEncryptBookId != null) "设置并加密"
+                if (request.thenEncryptShelf || request.thenEncryptBookId != null) "设置并加密"
                 else "设置密码"
             is CryptoRequest.UnlockShelf, is CryptoRequest.UnlockBook -> "解锁"
             is CryptoRequest.DecryptShelf, is CryptoRequest.DecryptBook -> "解除加密"

@@ -19,8 +19,9 @@ data class ShelfEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastScanAt: Long = 0L,
     /**
-     * 分组是否已加密。加密后：组内书籍文件被改写成隐藏密文文件，
-     * 列表在解锁前不可见（books 由 ViewModel 掩蔽为空）。
+     * 分组是否加密过（存在被改写成隐藏密文的书籍文件）。
+     * 列表是否「已锁定」看 [salt] 是否已设置密码 —— 设置密码即锁定列表，
+     * 与文件是否已经加密无关。
      *
      * `defaultValue` 必须显式声明且与 MIGRATION_3_4 的 SQL 一致 ——
      * `ALTER TABLE ADD COLUMN` 对 NOT NULL 列必须带 DEFAULT，

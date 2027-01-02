@@ -98,10 +98,10 @@ class BookshelfViewModel(
     /** 已用密码解开过文件密钥的分组 id —— 会话内阅读加密书免重复输密码。 */
     val unlockedShelves: StateFlow<Set<Long>> = library.unlockedShelfIds
 
-    /** 设置或修改分组锁定密码。 */
-    fun openSetPassword(shelf: ShelfEntity, change: Boolean = false) {
+    /** 设置分组锁定密码（已有时重设，文案统一为「设置密码」）。 */
+    fun openSetPassword(shelf: ShelfEntity) {
         _cryptoError.value = null
-        _pendingCrypto.value = CryptoRequest.SetPassword(shelf, change = change)
+        _pendingCrypto.value = CryptoRequest.SetPassword(shelf)
     }
 
     /** 加密整个列表：已有密码直接免密执行；没密码先引导设密码再自动加密。 */
@@ -165,7 +165,7 @@ class BookshelfViewModel(
         when (result) {
             is ShelfCryptoResult.PasswordSet -> {
                 _pendingCrypto.value = null
-                _message.value = "已设置「$targetName」的锁定密码"
+                _message.value = "已设置「$targetName」的密码，列表已锁定"
             }
 
             is ShelfCryptoResult.Encrypted -> {
@@ -278,12 +278,8 @@ class BookshelfViewModel(
 
     fun rescan(shelfId: Long) {
         viewModelScope.launch {
-            // 加密分组重扫没有意义（密文是点开头的隐藏文件，扫不出新书），
-            // 更重要的是别让用户误以为密文目录处于「正常」状态。
-            if (library.isShelfEncrypted(shelfId)) {
-                _message.value = "已加密的分组请先解除加密后再扫描"
-                return@launch
-            }
+            // 扫描会跳过 .qyenc 密文，加密过的列表重扫也不会多出条目或重复占位，
+            // 所以菜单始终可执行：新放进目录的明文书也能正常扫进来。
             _busy.value = true
             val added = library.rescanShelf(shelfId)
             _busy.value = false
@@ -304,13 +300,8 @@ class BookshelfViewModel(
 
     fun removeShelf(shelfId: Long, shelfName: String) {
         viewModelScope.launch {
-            // 加密分组的记录一旦删除，密码包裹的密钥信息也一起没了，
-            // 目录里的密文文件就永远解不开 —— 必须先解除加密。
-            if (library.isShelfEncrypted(shelfId)) {
-                _message.value = "已加密的分组必须先解除加密再移除，否则密文文件将永远无法解开"
-                return@launch
-            }
-            // 组内还有单本加密的书同样不能删：书记录一没，书的锁信息也没了。
+            // 还有密文的列表不能移除：书记录一没，密文文件就永远解不开 ——
+            // 必须先解除加密（菜单在 UI 上也会对这类列表隐藏「移除书架」）。
             val encryptedCount = library.countEncryptedBooks(shelfId)
             if (encryptedCount > 0) {
                 _message.value = "目录里还有 $encryptedCount 本加密的书，请先解除加密再移除"

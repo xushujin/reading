@@ -303,11 +303,12 @@ class LibraryRepository(
     }
 
     /**
-     * 设置（或修改）分组锁定密码 —— 不加密任何文件。
+     * 设置分组锁定密码 —— 不加密任何文件，但会立即把列表标为「已锁定」。
      *
      * 首次设置：生成一把文件密钥，两份包裹落盘 ——
      * 密码包裹（解密时输入密码解开）与 Keystore 包裹（加密时免密取用）。
-     * 修改密码：复用同一把文件密钥，只换盐与新密码重新包裹，已有密文照常可读。
+     * 再次设置（改密码）：复用同一把文件密钥（从内存会话或 Keystore 副本解出），
+     * 只换盐与新密码重新包裹，已有密文照常可读。
      */
     suspend fun setShelfPassword(shelfId: Long, password: String): ShelfCryptoResult =
         withContext(Dispatchers.IO) {
@@ -318,9 +319,11 @@ class LibraryRepository(
             val key = if (shelf.salt.isNullOrEmpty()) {
                 ShelfCrypto.newFileKey()
             } else {
-                // 改密码：保留文件密钥，避免已有密文失效
-                fileKeyForPassword(shelf, password)
-                    ?: return@withContext ShelfCryptoResult.Failed("原密码错误")
+                // 改密码：保留文件密钥，避免已有密文失效。
+                // 旧密码包裹不参与（用户填的是新密码），优先取已解锁的会话密钥，
+                // 否则用本机 Keystore 包裹的副本；都拿不到时先让用户解锁一次。
+                CryptoSession.key(shelfId) ?: deviceFileKey(shelf)
+                    ?: return@withContext ShelfCryptoResult.Failed("请先输入原密码解锁一次，再设置新密码")
             }
             val salt = ShelfCrypto.newSalt()
             val wrapped = ShelfCrypto.wrapKey(
@@ -433,6 +436,10 @@ class LibraryRepository(
                 )
             }
             val encryptedBooks = dao.encryptedBooksOfShelf(shelfId)
+            if (encryptedBooks.isEmpty()) {
+                if (shelf.encrypted) dao.setShelfEncrypted(shelfId, false)
+                return@withContext ShelfCryptoResult.Failed("这个列表没有需要解除加密的文件")
+            }
 
             healDeviceWrappedKey(shelf, key)
             CryptoSession.register(shelfId, key)

@@ -254,20 +254,39 @@ fun BookshelfScreen(
 
                         shelves.forEach { shelf ->
                             val expanded = shelf.shelf.id in expandedShelves
+                            val locked = !shelf.shelf.salt.isNullOrEmpty() || shelf.shelf.encrypted
+                            val hasEncryptedBooks = shelf.books.any { it.encrypted }
+                            val hasPlainBooks = shelf.books.any { !it.encrypted }
+                            val onRemoveShelf: (() -> Unit)? = if (hasEncryptedBooks) {
+                                null
+                            } else {
+                                { pendingShelfRemoval = shelf }
+                            }
+                            val onEncryptShelfAction: (() -> Unit)? = if (hasPlainBooks) {
+                                { viewModel.encryptShelf(shelf.shelf) }
+                            } else {
+                                null
+                            }
+                            val onDecryptShelfAction: (() -> Unit)? = if (hasEncryptedBooks) {
+                                { viewModel.openDecryptShelf(shelf.shelf) }
+                            } else {
+                                null
+                            }
                             item(key = "shelf-${shelf.shelf.id}") {
                                 GroupHeader(
                                     name = shelf.shelf.name,
                                     count = shelf.books.size,
                                     expanded = expanded,
-                                    encrypted = shelf.shelf.encrypted,
+                                    locked = locked,
                                     hasPassword = !shelf.shelf.salt.isNullOrEmpty(),
+                                    hasEncryptedBooks = hasEncryptedBooks,
+                                    hasPlainBooks = hasPlainBooks,
                                     onToggle = { viewModel.toggleShelf(shelf.shelf.id) },
                                     onRescan = { viewModel.rescan(shelf.shelf.id) },
-                                    onRemove = { pendingShelfRemoval = shelf },
+                                    onRemove = onRemoveShelf,
                                     onSetPassword = { viewModel.openSetPassword(shelf.shelf) },
-                                    onChangePassword = { viewModel.openSetPassword(shelf.shelf, change = true) },
-                                    onEncryptShelf = { viewModel.encryptShelf(shelf.shelf) },
-                                    onDecryptShelf = { viewModel.openDecryptShelf(shelf.shelf) },
+                                    onEncryptShelf = onEncryptShelfAction,
+                                    onDecryptShelf = onDecryptShelfAction,
                                 )
                             }
                             if (expanded) {
@@ -564,8 +583,9 @@ private fun GroupLabel(text: String) {
  * 分组头。目录分组与收藏分组共用 ——
  * 收藏没有「重新扫描 / 移除」这类操作，传 null 就不显示菜单。
  *
- * 加密不隐藏列表：有加密文件的分组头部显示 🔒 与「已加密」，
- * 菜单提供设置/修改密码、免密加密列表、输密码解除加密。
+ * 加密不隐藏列表：已设锁定密码的分组头部显示 🔒 与「已锁定」；
+ * 菜单只给出当前确实可执行的动作：设置密码、加密整个列表（还有明文时）、
+ * 解除加密（有密文时）、重新扫描、移除书架（没有密文时）。
  */
 @Composable
 private fun GroupHeader(
@@ -573,14 +593,17 @@ private fun GroupHeader(
     count: Int,
     expanded: Boolean,
     onToggle: () -> Unit,
-    /** 分组已加密（列表整体加密过）。 */
-    encrypted: Boolean = false,
-    /** 分组已设置锁定密码（可能只设了密码、尚未加密）。 */
+    /** 列表已锁定（已设置锁定密码）。 */
+    locked: Boolean = false,
+    /** 列表已设置锁定密码（决定「加密整个列表」是否需要先设密码）。 */
     hasPassword: Boolean = false,
+    /** 列表下还有密文文件（决定是否显示「解除加密」）。 */
+    hasEncryptedBooks: Boolean = false,
+    /** 列表下还有明文文件（决定是否显示「加密整个列表」）。 */
+    hasPlainBooks: Boolean = false,
     onRescan: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onSetPassword: (() -> Unit)? = null,
-    onChangePassword: (() -> Unit)? = null,
     onEncryptShelf: (() -> Unit)? = null,
     onDecryptShelf: (() -> Unit)? = null,
 ) {
@@ -618,24 +641,24 @@ private fun GroupHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (encrypted) {
+        Text(
+            text = "$count",
+            fontSize = 12.sp,
+            color = palette.textSecondary,
+        )
+        if (locked) {
+            Spacer(Modifier.width(6.dp))
             Icon(
                 imageVector = Icons.Rounded.Lock,
-                contentDescription = "已加密",
+                contentDescription = "已锁定",
                 tint = palette.accent,
                 modifier = Modifier.size(15.dp),
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(3.dp))
             Text(
-                text = "已加密",
+                text = "已锁定",
                 fontSize = 12.sp,
                 color = palette.accent,
-            )
-        } else {
-            Text(
-                text = "$count",
-                fontSize = 12.sp,
-                color = palette.textSecondary,
             )
         }
         Icon(
@@ -661,32 +684,27 @@ private fun GroupHeader(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                 ) {
-                    if (hasPassword) {
-                        onChangePassword?.let { action ->
+                    onSetPassword?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("设置密码…") },
+                            onClick = { menuOpen = false; action() },
+                        )
+                    }
+                    if (hasPlainBooks) {
+                        onEncryptShelf?.let { action ->
                             DropdownMenuItem(
-                                text = { Text("修改列表密码…") },
-                                onClick = { menuOpen = false; action() },
-                            )
-                        }
-                    } else {
-                        onSetPassword?.let { action ->
-                            DropdownMenuItem(
-                                text = { Text("设置列表密码…") },
+                                text = { Text(if (hasPassword) "加密整个列表" else "加密整个列表…") },
                                 onClick = { menuOpen = false; action() },
                             )
                         }
                     }
-                    onEncryptShelf?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text(if (hasPassword) "加密整个列表" else "加密整个列表…") },
-                            onClick = { menuOpen = false; action() },
-                        )
-                    }
-                    onDecryptShelf?.let { action ->
-                        DropdownMenuItem(
-                            text = { Text("解除加密…") },
-                            onClick = { menuOpen = false; action() },
-                        )
+                    if (hasEncryptedBooks) {
+                        onDecryptShelf?.let { action ->
+                            DropdownMenuItem(
+                                text = { Text("解除加密…") },
+                                onClick = { menuOpen = false; action() },
+                            )
+                        }
                     }
                     onRescan?.let { action ->
                         DropdownMenuItem(
@@ -740,6 +758,23 @@ private fun RecentRow(
                             textAlign = TextAlign.Center,
                             lineHeight = 15.sp,
                         )
+                        if (book.encrypted) {
+                            Spacer(Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "已加密",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = "已加密",
+                                    fontSize = 9.sp,
+                                    color = palette.accent,
+                                )
+                            }
+                        }
                     }
                 }
                 // 星标自己消费点击，不会连带触发「打开这本书」
