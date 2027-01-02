@@ -354,7 +354,11 @@ fun BookshelfScreen(
                 else -> "正在升级加密格式"
             }
             val name = if (progress.currentName.isBlank()) "" else " · ${progress.currentName}"
-            BusyOverlay("$verb ${progress.completed}/${progress.total}$name")
+            val total = progress.total.coerceAtLeast(1)
+            BusyOverlay(
+                label = "$verb ${progress.completed}/${progress.total}$name",
+                progress = progress.completed.toFloat() / total,
+            )
         } else if (busy) {
             BusyOverlay()
         }
@@ -467,14 +471,18 @@ fun BookshelfScreen(
     }
 
     // 分组加密的密码对话框（加密 / 解锁 / 解除加密共用）。
-    pendingCrypto?.let { request ->
-        CryptoPasswordDialog(
-            request = request,
-            busy = cryptoBusy,
-            error = cryptoError,
-            onDismiss = viewModel::dismissCrypto,
-            onSubmit = viewModel::submitCryptoPassword,
-        )
+    // 解除加密 / 加密整列表会显示逐本进度遮罩，而 Dialog 是独立窗口会盖住遮罩 ——
+    // 进度进行时先把密码框收起，结束后按结果决定：成功不再弹，密码错误会重新出现并带提示。
+    if (cryptoProgress == null) {
+        pendingCrypto?.let { request ->
+            CryptoPasswordDialog(
+                request = request,
+                busy = cryptoBusy,
+                error = cryptoError,
+                onDismiss = viewModel::dismissCrypto,
+                onSubmit = viewModel::submitCryptoPassword,
+            )
+        }
     }
 }
 
@@ -979,7 +987,7 @@ private fun EmptySearchHint(keyword: String) {
 }
 
 @Composable
-private fun BusyOverlay(label: String? = null) {
+private fun BusyOverlay(label: String? = null, progress: Float? = null) {
     val palette = LocalReaderPalette.current
     Box(
         modifier = Modifier
@@ -992,11 +1000,19 @@ private fun BusyOverlay(label: String? = null) {
                 modifier = Modifier.padding(horizontal = 26.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CircularProgressIndicator(
-                    color = palette.accent,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(26.dp),
-                )
+                if (progress != null) {
+                    // 逐本加密 / 解除加密：显示确定进度条，看得到还剩几本。
+                    NeuProgress(
+                        progress = progress,
+                        modifier = Modifier.width(168.dp),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
                 if (!label.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
                     Text(

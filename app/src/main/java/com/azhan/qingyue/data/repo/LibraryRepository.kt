@@ -378,7 +378,7 @@ class LibraryRepository(
             var count = 0
             val treeUri = Uri.parse(shelf.treeUri)
             books.forEachIndexed { index, book ->
-                _cryptoProgress.value = CryptoProgress("encrypt", index, books.size, book.title)
+                _cryptoProgress.value = CryptoProgress("encrypt", index + 1, books.size, book.title)
                 runCatching {
                     val newUri = encryptBookFile(book, key, header, treeUri)
                     dao.updateBook(book.copy(documentUri = newUri, encrypted = true))
@@ -449,7 +449,7 @@ class LibraryRepository(
             var count = 0
             val treeUri = Uri.parse(shelf.treeUri)
             encryptedBooks.forEachIndexed { index, book ->
-                _cryptoProgress.value = CryptoProgress("decrypt", index, encryptedBooks.size, book.title)
+                _cryptoProgress.value = CryptoProgress("decrypt", index + 1, encryptedBooks.size, book.title)
                 runCatching {
                     val restored = decryptBookFile(book, key, treeUri)
                     dao.updateBook(
@@ -699,7 +699,7 @@ class LibraryRepository(
         if (books.isEmpty()) return
         try {
             books.forEachIndexed { index, book ->
-                _cryptoProgress.value = CryptoProgress("upgrade", index, books.size, book.title)
+                _cryptoProgress.value = CryptoProgress("upgrade", index + 1, books.size, book.title)
                 runCatching {
                     val newUri = rewriteEncryptedFile(book, key, header, treeUri, reheader)
                     if (newUri != null) dao.updateBook(book.copy(documentUri = newUri))

@@ -55,7 +55,8 @@
     点列表头或提示行都会弹出密码框，解锁成功后自动展开。解锁只在本次进程内有效，
     重新打开应用要再次输入；未解锁时列表里的书（包括明文）也不会出现在搜索 / 最近阅读 /
     收藏页，直接进阅读页加载也会被拦下要求先解锁。已锁定的列表不再出现「设置密码」
-    菜单，不存在绕过密码重设的入口；
+    菜单，不存在绕过密码重设的入口；密码弹窗会自动避让输入法，键盘弹出时输入框
+    不会被遮挡，内容超高时可滚动；
   - **加密免密**：列表有密码后，「加密整个列表」和「加密此书」都直接执行，不再弹
     密码框。书籍文件被改写成 `.qyenc` 隐藏密文文件（AES-256-GCM，原文件删除），
     文件管理器里看不见也读不懂；
@@ -63,6 +64,9 @@
     与原文件名（放在 GCM 密文里），不依赖应用数据库。卸载重装后重新添加原目录，
     扫描会发现这些密文并显示为 🔒「加密文件」；输入原密码即可解锁阅读或还原为
     原文件名的明文。旧 v1 密文在升级后第一次解锁时会自动重写成 v2 格式；
+  - **逐本进度条**：加密整个列表 / 解除加密（还原所有密文）时显示确定进度条与
+    当前处理的书名（如「正在解除加密 2/5 · 书名」），进度期间密码框会收起，
+    不会盖住进度；
   - **状态直观可见**：锁定列表的分组头显示 🔒「已锁定」，解锁后加密的书仍显示原位，
     带 🔒 与「已加密」文字；重扫不会把密文当新书多出条目；
   - **菜单只列可执行项**：锁定未解锁的列表菜单只有「解锁列表…」；已锁定的列表不再
@@ -235,13 +239,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 | 包 | 路径 | 体积 |
 |---|---|---|
-| release（推荐） | `app/build/outputs/apk/release/QingYue-1.3.27-release.apk` | **1.3 MB** |
-| debug（便于看崩溃堆栈） | `app/build/outputs/apk/debug/QingYue-1.3.27-debug.apk` | 16.7 MB |
+| release（推荐） | `app/build/outputs/apk/release/QingYue-1.3.28-release.apk` | **1.3 MB** |
+| debug（便于看崩溃堆栈） | `app/build/outputs/apk/debug/QingYue-1.3.28-debug.apk` | 16.7 MB |
 
 装到手机：
 
 ```bash
-adb install -r app/build/outputs/apk/release/QingYue-1.3.27-release.apk
+adb install -r app/build/outputs/apk/release/QingYue-1.3.28-release.apk
 ```
 
 也可以直接把 APK 传到手机上点击安装（需要允许「安装未知来源应用」）。
@@ -264,14 +268,14 @@ release 包用 `keystore/qingyue-release.jks` 签名：
 仓库自带 `.github/workflows/build-apk.yml`：**打 tag 才触发**（也可在 Actions 页手动触发）。
 
 ```bash
-git tag v1.3.27          # 需以 v 开头，建议与 versionName 一致
-git push origin v1.3.27  # 推上去即触发编译
+git tag v1.3.28          # 需以 v 开头，建议与 versionName 一致
+git push origin v1.3.28  # 推上去即触发编译
 ```
 
 产物有两个去处：
 
 - **GitHub Release**（仅 tag 构建）：自动创建/更新对应 tag 的 Release，并把 APK
-  作为附件挂上去，文件名形如 `QingYue-v1.3.27.apk`
+  作为附件挂上去，文件名形如 `QingYue-v1.3.28.apk`
   （**附件名必须纯 ASCII**：GitHub 会删掉 Release 资源名里的非 ASCII 字符）。
   已存在同名 Release 时会**覆盖**附件（`gh release upload --clobber`），可安全重跑。
 - **Artifact**（tag 与手动触发都有）：名为 `qingyue-release-apk`，保留 90 天。
@@ -448,6 +452,9 @@ surface、14dp 圆角、tonal 归零，外加一条和封面同款的细边框
 
 **已验证：**
 
+- **1.3.28**：解除加密 / 加密整列表的进度遮罩改为确定进度条（按本显示第几本 / 共几本
+  与当前书名），进度期间收起密码框、避免盖住进度；拟态弹窗支持输入法避让
+  （键盘弹出时弹窗上移到键盘上方，内容可滚动），密码输入框不再被输入法遮挡
 - **1.3.27**：锁定列表真正受密码保护 —— 未解锁时收起并隐藏书目，点列表头 / 提示行
   弹出密码框，解锁后自动展开（解锁仅本次进程有效）；锁定列表的书目不出现在
   搜索 / 最近阅读 / 收藏页，阅读加载也校验列表解锁状态；已锁定的列表不再显示
